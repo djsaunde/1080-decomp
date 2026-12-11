@@ -163,6 +163,15 @@ int port_audio_is_ptr(unsigned int p) {
     return host_mapped(p);
 }
 
+void port_audio_script_fault(int kind, int seqId, int channel, int offset) {
+    static const char *const what[] = {"dyntable read with no dyntable (a kuseg TLB miss on the N64)",
+                                       "channel script outside its sequence", "layer script outside its sequence"};
+    if (port_audio_stats.scriptFaults++ < 8) {
+        host_log("audio: seq %d channel %d at 0x%X: %s; %s stopped (plan 15.13)", seqId, channel, offset,
+                 what[kind < 0 || kind > 2 ? 0 : kind], kind == PORT_AUDIO_FAULT_LAYER_PC ? "layer" : "channel");
+    }
+}
+
 void *port_audio_translate(unsigned int addr) {
     return translate_k0(addr, NULL);
 }

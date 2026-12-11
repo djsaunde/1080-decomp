@@ -11012,6 +11012,17 @@ void AudioSeq_SeqLayerProcessScript(AA30 *o) {
         return;
     }
     gl_ref_0003F1A0(o);
+#ifdef PORT /* a layer script outside its sequence (garbage control flow): free the layer (plan 15.13) */
+    {
+        extern int port_audio_seq_has(SequencePlayer *seqPlayer, u8 *pc);
+        extern void port_audio_layer_fault(SequenceLayer *layer);
+        SequenceLayer *layer = (SequenceLayer *)o;
+        if (!port_audio_seq_has(layer->channel->seqPlayer, layer->scriptState.pc)) {
+            port_audio_layer_fault(layer);
+            return;
+        }
+    }
+#endif
     r = gl_ref_0003F388(o);
     if (r == -1) return;
     r = gl_ref_0003FC60(o, r);

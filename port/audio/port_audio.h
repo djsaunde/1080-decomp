@@ -48,6 +48,17 @@ void port_audio_swap_font(void *font, int numInstruments, int numDrums, int numS
 int port_audio_capture_open(const char *path);
 void port_audio_capture_close(void);
 
+/* A sequence script that would fault or run off its sequence on the N64 (plan 15.13): only garbage
+ * scripts get here (seq 0's tables read past their end, for event ids the game never posts).
+ * PORT_AUDIO_FAULT_DYNTABLE: a dyntable read (C5 / E4 / B5 / B6 / 98) with no dyntable set: the N64 reads
+ * address 2 * value in kuseg, a TLB miss: the audio thread faults and all sound stops for good.
+ * PORT_AUDIO_FAULT_CHANNEL_PC / _LAYER_PC: a channel's or a layer's script left its sequence (a dyncall
+ * through a table entry past the end, or garbage control flow): the N64 runs whatever the audio heap
+ * holds there, which on the port is different bytes (native pointers in the next pool).
+ * The caller stops the channel (its layers with it), or for a layer just that layer; this counts and logs it. */
+enum { PORT_AUDIO_FAULT_DYNTABLE, PORT_AUDIO_FAULT_CHANNEL_PC, PORT_AUDIO_FAULT_LAYER_PC };
+void port_audio_script_fault(int kind, int seqId, int channel, int offset);
+
 /* Diagnostics. */
 typedef struct PortAudioStats {
     unsigned int updates;   /* port_audio_frame calls */
@@ -58,6 +69,7 @@ typedef struct PortAudioStats {
     unsigned int unk19;
     unsigned int droppedSpTasks;
     unsigned int rawPointers; /* command addresses that were host pointers, not K0 - 0x80000000 */
+    unsigned int scriptFaults; /* sequence scripts stopped by port_audio_script_fault */
 } PortAudioStats;
 extern PortAudioStats port_audio_stats;
 

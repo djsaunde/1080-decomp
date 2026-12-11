@@ -21,6 +21,8 @@
  *        --event M[:S][@SEC] snd_seqEventDbg_00000148(M, S, 0) at SEC (snd_playSeq ->
  *                            snd_HandleSeqEvent: the game's music state machine);
  *        --post K[:V][@SEC]  snd_dispatchEvent(K, V) at SEC (snd_postEvent / snd_sendEvent);
+ *        --io W:V[@SEC]      AudioThread_QueueCmdS8(W, V) at SEC: W = 0x06PPCCII writes player PP channel CC's
+ *                            seqScriptIO[II] (what the sound objects' snd_soundObjSendPlay does; plan 15.13);
  *        --sfx K [--sfx-at SEC]  snd_PostEvent(K);
  *        --title [--title-at SEC]  the boot's music: n64proc's snd_playSeq(1) at 0 (spec 1, the
  *                            N64 logo sound 0xA3) and titproc's snd_playSeq(0) at SEC (spec 0 and
@@ -74,6 +76,7 @@ extern void snd_FrameUpdate(void);
 extern void snd_seqEventDbg_00000148(int mode, int sub, int arg);
 extern int snd_PostEvent(int ev);
 extern void snd_dispatchEvent(int sel, int v);
+extern void AudioThread_QueueCmdS8(int cmd, char v);
 extern void snd_StopAudioCmds(int spec); /* AudioThread_ResetAudioHeap(spec) + 0xF8000000 (K&R) */
 extern void snd_SetPlayer1VolumeLevel(int level);
 extern void snd_SetPlayer0VolumeLevel(int level);
@@ -317,13 +320,13 @@ static int header_tempo(const u8 *sd) {
 }
 
 typedef struct {
-    int kind; /* 0 event, 1 post, 2 sfx */
+    int kind; /* 0 event, 1 post, 2 sfx, 3 io */
     int a, b;
     u32 step;
 } Req;
 
 static void usage(void) {
-    fprintf(stderr, "usage: seqrender [--rom PATH] (--seq N | --event M[:S][@SEC] | --post K[:V][@SEC] | --sfx K | "
+    fprintf(stderr, "usage: seqrender [--rom PATH] (--seq N | --event M[:S][@SEC] | --post K[:V][@SEC] | --io W:V[@SEC] | --sfx K | "
                     "--course N [--gametype G] | --title [--title-at SEC])... [--spec N]\n"
                     "                 [--seconds T] [--out FILE.wav] [--sfx-at SEC] [--no-sfx-player] [--tatums N]\n"
                     "                 [--levels M,S,V | --raw] [--quiet] [--summary]\n");
@@ -384,6 +387,10 @@ int main(int argc, char **argv) {
         else if (strcmp(a, "--seq") == 0) seq = (int)strtol(v, NULL, 0);
         else if (strcmp(a, "--event") == 0 && nReq < MAX_REQ) parse_req(&req[nReq++], 0, v);
         else if (strcmp(a, "--post") == 0 && nReq < MAX_REQ) parse_req(&req[nReq++], 1, v);
+        else if (strcmp(a, "--io") == 0 && nReq < MAX_REQ) {
+            parse_req(&req[nReq], 3, v);
+            req[nReq++].a = (int)strtoul(v, NULL, 0); /* a full command word */
+        }
         else if (strcmp(a, "--course") == 0) course = (int)strtol(v, NULL, 0);
         else if (strcmp(a, "--gametype") == 0) gametype = (int)strtol(v, NULL, 0);
         else if (strcmp(a, "--spec") == 0) spec = (int)strtol(v, NULL, 0);
@@ -599,12 +606,14 @@ int main(int argc, char **argv) {
                 snd_seqEventDbg_00000148(r->a, r->b, 0);
             } else if (r->kind == 1) {
                 snd_dispatchEvent(r->a, r->b);
+            } else if (r->kind == 3) {
+                AudioThread_QueueCmdS8(r->a, (char)r->b);
             } else {
                 snd_PostEvent(r->a);
             }
             if (!quiet) {
                 host_log("seqrender: %.2f s: %s %d:%d -> mode %d sub %d cmd %d gametype %d; timer %d seq %d",
-                         step / 30.0, r->kind == 0 ? "event" : r->kind == 1 ? "post" : "sfx", r->a, r->b,
+                         step / 30.0, r->kind == 0 ? "event" : r->kind == 1 ? "post" : r->kind == 3 ? "io" : "sfx", r->a, r->b,
                          MS(MS_MODE), MS(MS_SUB), MS(MS_CMD), MS(MS_GAMETYPE), MS(MS_TIMER), MS(MS_TIMERSEQ));
             }
         }
@@ -741,10 +750,10 @@ int main(int argc, char **argv) {
             }
         }
         host_log("seqrender: mixer: %u updates, %u tasks, %u cmds, badAddr %u, unknownOps %u, unk19 %u, "
-                 "raw-pointer addresses %u",
+                 "raw-pointer addresses %u, script faults %u",
                  port_audio_stats.updates, port_audio_stats.tasks, port_audio_stats.cmds,
                  port_audio_stats.badAddr, port_audio_stats.unknownOps, port_audio_stats.unk19,
-                 port_audio_stats.rawPointers);
+                 port_audio_stats.rawPointers, port_audio_stats.scriptFaults);
         host_log("seqrender: player 1: seq %d started %u x (last at %.2f s, stopped %.2f s); header tempo %d bpm; "
                  "player tempo min %u max %u mean %.1f (= %.1f bpm), tempoInternalToExternal %d; "
                  "%u ticks (%.0f / s), %u tatums = %.1f tatums/s = %.1f bpm",
@@ -754,11 +763,11 @@ int main(int argc, char **argv) {
         if (summary) {
             printf("RESULT seq=%d starts=%u start=%.2f stop=%.2f frames=%u peak=%u rms=%.1f clip=%u first=%.3f last=%.3f "
                    "hdr_bpm=%d i2e=%d tempo_min=%u tempo_max=%u bpm=%.2f badaddr=%u unknownops=%u unk19=%u underruns=%u "
-                   "hash=%08X\n",
+                   "scriptfaults=%u hash=%08X\n",
                    lastId == 0xFFFF ? -1 : (int)lastId, starts, startAt, stopAt, sFrames, peak, rms, clip,
                    firstLoud == 0xFFFFFFFF ? -1.0 : (double)firstLoud / OUT_RATE, (double)lastLoud / OUT_RATE,
                    hdrTempo, i2e, tempoMin == 0xFFFF ? 0 : tempoMin, tempoMax, bpm, port_audio_stats.badAddr,
-                   port_audio_stats.unknownOps, port_audio_stats.unk19, sUnderruns, hash);
+                   port_audio_stats.unknownOps, port_audio_stats.unk19, sUnderruns, port_audio_stats.scriptFaults, hash);
         }
     }
     if (outPath[0] != '\0' && strcmp(outPath, "-") != 0 && write_wav(outPath, sPcm, sFrames, OUT_RATE) != 0) {

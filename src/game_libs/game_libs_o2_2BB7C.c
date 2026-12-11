@@ -62,6 +62,55 @@ extern s32 gl_2BB7C_SlowLoadSample(s32, u8, s8 *);
 #define true 1
 #define false 0
 
+#ifdef PORT
+/* Garbage scripts (plan 15.13): seq 0's event tables read past their end run table bytes as commands.
+ * Where the N64 would take a TLB miss (a NULL dyntable) or run audio-heap bytes past the sequence (which
+ * differ on the port: native pointers), the port stops the channel instead of crashing. Never taken by a
+ * well-formed script (the audio regression is bit-identical). */
+#include "../../port/audio/port_audio.h"
+int port_audio_seq_has(SequencePlayer *seqPlayer, u8 *pc) {
+    AudioTable *table = gAudioCtx.sequenceTable;
+    s32 id = seqPlayer->seqId;
+    u32 size;
+
+    if (table == NULL || id >= table->header.numEntries) {
+        return true;
+    }
+    size = table->entries[id].size;
+    if (size == 0) { /* an alias: romAddr is the sequence it plays (AudioLoad_GetRealTableIndex) */
+        size = table->entries[table->entries[id].romAddr].size;
+    }
+    return pc >= seqPlayer->seqData && pc < seqPlayer->seqData + size;
+}
+void port_audio_channel_fault(SequenceChannel *channel, int kind, u8 *pc) {
+    SequencePlayer *seqPlayer = channel->seqPlayer;
+    int i;
+
+    for (i = 0; i < 16 && seqPlayer->channels[i] != channel; i++) {}
+    port_audio_script_fault(kind, seqPlayer->seqId, i, (int)(pc - seqPlayer->seqData));
+    AudioSeq_SequenceChannelDisable(channel);
+}
+void port_audio_layer_fault(SequenceLayer *layer) {
+    SequenceChannel *channel = layer->channel;
+    SequencePlayer *seqPlayer = channel->seqPlayer;
+    int i, j;
+
+    for (i = 0; i < 16 && seqPlayer->channels[i] != channel; i++) {}
+    for (j = 0; j < 8 && channel->layers[j] != layer; j++) {}
+    port_audio_script_fault(PORT_AUDIO_FAULT_LAYER_PC, seqPlayer->seqId, i, (int)(layer->scriptState.pc - seqPlayer->seqData));
+    if (j < 8) {
+        AudioSeq_SeqLayerFree(channel, j);
+    }
+}
+#define PORT_DYNTABLE_GUARD()                                                                   \
+    if (channel->dynTable == NULL) {                                                            \
+        port_audio_channel_fault(channel, PORT_AUDIO_FAULT_DYNTABLE, scriptState->pc - 1);      \
+        return;                                                                                 \
+    }
+#else
+#define PORT_DYNTABLE_GUARD()
+#endif
+
 void AudioSeq_SequenceChannelProcessScript(gl_2BB7C_Channel *channel) {
     s32 i;
     u8 *data;
@@ -89,11 +138,19 @@ void AudioSeq_SequenceChannelProcessScript(gl_2BB7C_Channel *channel) {
         u16 cmdArgU16;
         u32 cmdArgs[3];
         s8 cmdArgS8;
-        u8 cmd = AudioSeq_ScriptReadU8(scriptState);
+        u8 cmd;
         u8 lowBits;
         u8 highBits;
         s32 delay;
         s32 temp2;
+
+#ifdef PORT
+        if (!port_audio_seq_has(seqPlayer, scriptState->pc)) {
+            port_audio_channel_fault(channel, PORT_AUDIO_FAULT_CHANNEL_PC, scriptState->pc);
+            return;
+        }
+#endif
+        cmd = AudioSeq_ScriptReadU8(scriptState);
 
         if (cmd >= 0xB0) {
             highBits = sSeqInstructionArgsTable[cmd - 0xB0];
@@ -143,6 +200,7 @@ void AudioSeq_SequenceChannelProcessScript(gl_2BB7C_Channel *channel) {
 
                 case 0xC5:
                     if (scriptState->value != -1) {
+                        PORT_DYNTABLE_GUARD()
                         data = (*channel->dynTable)[scriptState->value];
                         cmdArgU16 = (u16)((data[0] << 8) + data[1]);
 
@@ -373,6 +431,7 @@ void AudioSeq_SequenceChannelProcessScript(gl_2BB7C_Channel *channel) {
 
                 case 0xE4:
                     if (scriptState->value != -1) {
+                        PORT_DYNTABLE_GUARD()
                         data = (*channel->dynTable)[scriptState->value];
                         temp2 = scriptState->depth;
                         scriptState->stack[temp2] = scriptState->pc;
@@ -476,6 +535,7 @@ void AudioSeq_SequenceChannelProcessScript(gl_2BB7C_Channel *channel) {
                     break;
 
                 case 0xB5:
+                    PORT_DYNTABLE_GUARD()
 #ifdef PORT /* dynTable points into the big-endian sequence data: a native u16 read swaps the offset
              * (seq 1's 0x029A became 0x9A02, which stptrtoseq + startchan then ran as a channel script:
              * the AudioSeq_SequenceChannelProcessScript fault at address 0x1, plan 15.10) */
@@ -487,6 +547,7 @@ void AudioSeq_SequenceChannelProcessScript(gl_2BB7C_Channel *channel) {
                     break;
 
                 case 0xB6:
+                    PORT_DYNTABLE_GUARD()
                     scriptState->value = (*channel->dynTable)[0][scriptState->value];
                     break;
 
@@ -549,6 +610,7 @@ void AudioSeq_SequenceChannelProcessScript(gl_2BB7C_Channel *channel) {
 
                 case 0x98:
                     if (scriptState->value != -1 && AudioSeq_SeqChannelSetLayer(channel, lowBits) != -1) {
+                        PORT_DYNTABLE_GUARD()
                         data = (*channel->dynTable)[scriptState->value];
                         cmdArgU16 = (data[0] << 8) + data[1];
                         channel->layers[lowBits]->scriptState.pc = &seqPlayer->seqData[cmdArgU16];

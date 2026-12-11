@@ -10,6 +10,8 @@
  *   --alist FILE  every audio task's command list: per task u32 n, then n u32 words (host order)
  *   --ram F@N     the whole RDRAM (byte a at a ^ 3) after audio task N
  *   --cmp         run every task again on port/audio/tools/rsp_lle.c and compare all of RDRAM with cxd4's
+ *   --poke N:A=V  before audio task N (counted from 0), write byte V at RDRAM address A (K0 or physical; up to 256)
+ *                 e.g. a channel's seqScriptIO, to post a sound-effect event by hand (plan 15.13)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,9 +52,14 @@ static unsigned long ram_task, tasks;
 static int do_cmp;
 static uint8_t *copy, imem[0x1000], dmem[0x1000];
 static unsigned long difftasks, diffs, maxd;
+static struct { unsigned long task; uint32_t addr; uint8_t val; } pokes[256];
+static int npokes;
 
 static void pre(void *rdram, size_t size, void *spmem) {
     const uint32_t *sp = (const uint32_t *)spmem, *d32 = (const uint32_t *)rdram;
+    int k;
+    for (k = 0; k < npokes; k++) /* byte a at a ^ 3 */
+        if (pokes[k].task == tasks && pokes[k].addr < size) ((uint8_t *)rdram)[pokes[k].addr ^ 3] = pokes[k].val;
     if (alist_f != NULL) { /* OSTask at DMEM 0xFC0: data_ptr 0xFF0, data_size 0xFF4 */
         uint32_t ptr = sp[0xFF0 / 4] & 0xFFFFFF, n = sp[0xFF4 / 4] / 4;
         if (ptr + n * 4 <= size) {
@@ -113,19 +120,26 @@ int main(int argc, char **argv) {
             *at = 0;
             ram_task = strtoul(at + 1, NULL, 0);
             if ((ram_f = fopen(argv[i], "wb")) == NULL) { perror(argv[i]); return 1; }
+        } else if (!strcmp(argv[i], "--poke") && i + 1 < argc && npokes < 256) {
+            char *e;
+            pokes[npokes].task = strtoul(argv[++i], &e, 0);
+            if (*e != ':') { fprintf(stderr, "--poke TASK:ADDR=VAL\n"); return 2; }
+            pokes[npokes].addr = (uint32_t)strtoul(e + 1, &e, 0) & 0x1FFFFFFF;
+            if (*e != '=') { fprintf(stderr, "--poke TASK:ADDR=VAL\n"); return 2; }
+            pokes[npokes++].val = (uint8_t)strtoul(e + 1, NULL, 0);
         } else if (in == NULL) in = argv[i];
         else if (out == NULL) out = argv[i];
-        else { fprintf(stderr, "usage: usfrender [-t S] [--hle] [--alist F] [--ram F@N] [--cmp] IN OUT.wav\n"); return 2; }
+        else { fprintf(stderr, "usage: usfrender [-t S] [--hle] [--alist F] [--ram F@N] [--cmp] [--poke N:A=V] IN OUT.wav\n"); return 2; }
     }
-    if (in == NULL || out == NULL) { fprintf(stderr, "usage: usfrender [-t S] [--hle] [--alist F] [--ram F@N] [--cmp] IN OUT.wav\n"); return 2; }
+    if (in == NULL || out == NULL) { fprintf(stderr, "usage: usfrender [-t S] [--hle] [--alist F] [--ram F@N] [--cmp] [--poke N:A=V] IN OUT.wav\n"); return 2; }
     state = malloc(usf_get_state_size());
     usf_clear(state);
     if (psf_load(in, &cb, 0x21, loader, 0, info, 0, 1, msg, 0) <= 0) { fprintf(stderr, "usfrender: cannot load %s\n", in); return 1; }
     usf_set_compare(state, cmp_);
     usf_set_fifo_full(state, fifo_);
     usf_set_hle_audio(state, hle);
-    if (alist_f != NULL || ram_f != NULL || do_cmp) {
-        if (hle) { fprintf(stderr, "usfrender: --alist / --ram / --cmp need the RSP (no --hle)\n"); return 2; }
+    if (alist_f != NULL || ram_f != NULL || do_cmp || npokes) {
+        if (hle) { fprintf(stderr, "usfrender: --alist / --ram / --cmp / --poke need the RSP (no --hle)\n"); return 2; }
         g_alist_pre = pre;
         g_alist_post = post;
     }

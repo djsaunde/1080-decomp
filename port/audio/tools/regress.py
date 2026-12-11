@@ -22,6 +22,11 @@ schedules the course music only after event 4).  0x18 / 0x1C are sounds that are
 data (plan 15.9): seq 0 starts channel 14 on a drum of font 2; 0x1C's drum 0x2C is an empty entry, and
 0x18's relative jump (+0x44, its siblings +0x3C..+0x24 land on 0xB40 / 0xB42) skips the store of its
 note, so the layer plays the script's default 0x2A, also an empty drum.
+The bad* cases are event ids no game code posts (plan 15.13): seq 0's channel 0 reads its IO through two
+tables (IO0: a 56-entry dyncall table at 0xAC; IO1: a 65-entry layer table at 0x6B) with no bounds check,
+so 0x69 dyncalls past the sequence's end and 0xCA / 0xE6 / 0xF8 run table bytes as commands into a
+dyntable read with no dyntable (a TLB miss on the N64).  They crashed seqrender; the port now stops the
+script (scriptfaults > 0, expected only there; every other case must have 0).
 Exit status 0 when every case passes.
 """
 import argparse
@@ -40,6 +45,8 @@ COURSES = range(0, 8)
 # event ids snd_HandleSeqEvent / snd_HandleSeqEnd / the race code post (snd_PostEvent)
 SFX = [0x0E, 0x0F, 0x10, 0x11, 0x12, 0x14, 0x15, 0x16, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F,
        0x33, 0xA3, 0xBC]
+# event ids past seq 0's tables that used to crash the driver (plan 15.13): must not crash, must fault
+BAD_SFX = [0x69, 0xCA, 0xE6, 0xF8]
 
 
 # seqs 7 / 9 / 19 are bigger than the boot spec's temporary sequence cache (0x2E00 bytes; the cache
@@ -57,6 +64,8 @@ def cases():
     yield "title", ["--title", "--seconds", str(COURSE_SECONDS)]
     for k in SFX:
         yield "sfx%02X" % k, ["--sfx", str(k), "--sfx-at", "0.2", "--seconds", str(SFX_SECONDS)]
+    for k in BAD_SFX:  # straight after boot, as the sfx cases: channel 0 has no dyntable yet
+        yield "bad%02X" % k, ["--sfx", str(k), "--sfx-at", "0.2", "--seconds", str(SFX_SECONDS)]
 
 
 def run(args, name, extra):
@@ -109,6 +118,11 @@ def main():
         for k in ("badaddr", "unknownops", "unk19", "underruns"):
             if int(a[k]) != 0:
                 problems.append("%s %s" % (k, a[k]))
+        faults = int(a.get("scriptfaults", "0"))
+        if name.startswith("bad") and faults == 0:
+            problems.append("no script fault (expected one)")
+        if not name.startswith("bad") and faults != 0:
+            problems.append("scriptfaults %d" % faults)
         hdr = int(a["hdr_bpm"])
         bpm = float(a["bpm"])
         tmin, tmax = int(a["tempo_min"]), int(a["tempo_max"])
