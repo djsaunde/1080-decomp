@@ -63,6 +63,13 @@ ROM="$(cd "$(dirname "$ROM")" && pwd)/$(basename "$ROM")"
 mkdir -p "$WORK/run"
 # the settings file next to the save (port/settings.h); the options above, when given, win over it
 export PORT_SETTINGS="${PORT_SETTINGS:-$WORK/run/1080.ini}"
+# WSL2: Mesa's D3D12 driver takes the first adapter Windows lists, often an integrated GPU. Prefer an NVIDIA
+# GPU when the Windows driver exposes one; a MESA_D3D12_DEFAULT_ADAPTER_NAME already set (or -S) wins.
+if [ $SOFT = 0 ] && [ -e /dev/dxg ] && [ -z "${MESA_D3D12_DEFAULT_ADAPTER_NAME:-}" ] &&
+   ls /usr/lib/wsl/lib/nvidia-smi /usr/lib/wsl/lib/libcuda.so* >/dev/null 2>&1; then
+    export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
+    echo "play: WSL: using the NVIDIA GPU (set MESA_D3D12_DEFAULT_ADAPTER_NAME to choose another)"
+fi
 
 if [ $NATIVE = 1 ]; then
     for s in "$MONO/tools/lus:$GAME/port/gfx/fast3d/setup-lus.sh" "$MONO/tools/gl-dev:$GAME/port/gfx/replay/setup-gl-dev.sh" \
