@@ -20,7 +20,9 @@ First start
        - or just open the app: it asks for the ROM with a file dialog and remembers the choice (rom-path.txt).
          Pick the ROM file itself, not 1080.app; a file that is not an N64 ROM is refused and it asks again.
   The save (1080.sram), the settings (1080.ini) and the log (1080.log) go to
-  ~/Library/Application Support/1080-pc/  (Finder: Go > Go to Folder..., paste that path).
+  ~/Library/Application Support/1080-pc/  (Finder: Go > Go to Folder..., paste that path). So does
+  1080-gfx.cache, the list of shaders and texture sizes the game builds ahead to avoid hitches when a scene
+  starts (safe to delete).
 
 Keys (rebindable: F1; on a MacBook, F1 / F11 may need the fn key)
   Stick       arrow keys or W A S D (Shift = half tilt)

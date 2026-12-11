@@ -28,6 +28,11 @@
  *   PORT_NATIVE_PNG_INTERP=1  with PORT_NATIVE_PNG and an fps above 30: also DIR/native_sSTEP_fK.png, the
  *                             step's interpolated frames (K = 1 .. frames per step - 1)
  *   PORT_INTERP_LOG=1         the camera change per step (cut detection of the fps interpolation)
+ *   PORT_PREWARM=0            no pre-warming (plan 36: shader programs and pooled textures made in the loop's
+ *                             waits, from prewarm_seed.h and 1080-gfx.cache next to the settings file)
+ *   PORT_PREWARM_RECORD=FILE  write what the session used to FILE at exit, real time or not (prewarm-seed.sh)
+ *   PORT_TEX_POOL=0, PORT_TEX_PBO=0  Fast3D's old texture upload path (LUS patch 23), for an A/B
+ *   PORT_PERF=1, PORT_PERF_BUSY=MS  the perf log (plan 33); a SLOW line also for a loop iteration busy MS or more
  * The M7 rendering extras (port/settings.h [graphics]: widescreen, hud_edges, resolution, msaa, fps,
  * scale_filter; PORT_WIDESCREEN, PORT_HUD_EDGES, PORT_INTERNAL_RES, PORT_MSAA, PORT_FPS, PORT_SCALE_FILTER) are
  * read every frame (plan 28).

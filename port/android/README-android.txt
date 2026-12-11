@@ -33,7 +33,8 @@ Controls (the built-in gamepad; rebindable in the settings menu, page P1)
   settings (Xbox / Nintendo layout) or rebind A and B on page P1.
 
 Where things are
-  The save (1080.sram), the settings (1080.ini) and the log (1080.log) are in the app's private storage:
+  The save (1080.sram), the settings (1080.ini), the log (1080.log) and 1080-gfx.cache (the shaders and texture
+  sizes built ahead to avoid hitches at scene starts) are in the app's private storage:
       /data/user/0/dev.djsaunde.tenshoe/files/
   A file manager cannot open that folder; adb can:
       adb shell run-as dev.djsaunde.tenshoe cat files/1080.log > 1080.log

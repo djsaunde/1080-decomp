@@ -10,7 +10,8 @@ Running
      remembers the choice (rom-path.txt).
   3. Double-click tenshoe.exe.
   The save (1080.sram), the settings (1080.ini) and the log (1080.log) go next to the exe, or to
-  %APPDATA%\1080-pc when that folder is not writable.
+  %APPDATA%\1080-pc when that folder is not writable. So does 1080-gfx.cache, the list of shaders and texture
+  sizes the game builds ahead to avoid hitches when a scene starts (safe to delete).
 
 Keys (rebindable: F1)
   Stick       arrow keys or W A S D (Shift = half tilt)
