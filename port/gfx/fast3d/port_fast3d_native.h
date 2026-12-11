@@ -84,5 +84,13 @@ void port_fast3d_end_frame();
 struct PortFast3dReadbacks {
     uint64_t colorReads = 0, colorUs = 0, depthReads = 0, depthUs = 0, depthPixels = 0;
     uint64_t shaders = 0, shaderUs = 0; /* shader programs built (Interpreter::mShaderStats) */
+    /* plan 36: programs built ahead (port_fast3d_prewarm); texture uploads, the textures they allocated and the
+     * ones allocated ahead into the upload pool (GfxRenderingAPI::mTexStats) */
+    uint64_t prewarmShaders = 0, prewarmUs = 0, texUploads = 0, texUs = 0, texAllocated = 0, texPooled = 0;
 };
 PortFast3dReadbacks port_fast3d_readbacks();
+/* plan 36: pre-warming. The cache file (read at the first port_fast3d_prewarm; "" = none); work up to `seconds`
+ * on it (false: there was nothing to do); write it if it changed (false: a write error) */
+void port_fast3d_prewarm_file(const char* path);
+bool port_fast3d_prewarm(double seconds);
+bool port_fast3d_prewarm_save();

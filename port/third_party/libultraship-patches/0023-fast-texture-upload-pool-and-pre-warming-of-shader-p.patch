@@ -1,0 +1,642 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: djsaunde <1245942+djsaunde@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 20:17:28 -0500
+Subject: [PATCH 23/23] fast: texture upload pool and pre-warming of shader programs
+
+A first frame of a scene uploaded tens of new textures and built several shader programs inside the frame. On GL
+over D3D12 (Mesa d3d12, WSLg) each glTexImage2D allocates a GPU resource (0.25-1.5 ms) and copies through a
+fresh staging buffer (0.1-2 ms, up to 8 ms when it waits for a texture the GPU still reads), and a program build
+takes 2-6 ms: 1080's title demo spent 33 ms on 52 uploads and 19 ms on 7 programs in one frame.
+
+Upload pool (OpenGL backend; PORT_TEX_POOL=0 restores glTexImage2D per upload, PORT_TEX_PBO=0 the client-memory
+copy): an id's image lives in a GL texture of its size taken from a per-size pool, the texture it held before
+returns to the pool of its size, and a same-size re-upload rotates to the oldest pooled texture. The texels go
+through a pixel-unpack buffer ring (unsynchronized maps, orphaned when it wraps). An id keeps its sampler state
+across the swap, and every unit the id is bound to is rebound, so what is sampled is unchanged. TexturePoolFill
+allocates one texture toward per-size targets, which grow to the most textures of a size allocated in one frame.
+
+Pre-warming (Interpreter): the programs a session built (in first-use order) and the pool targets are saved to a
+text file with a checksum (GfxCacheSave) and loaded in the next session or from a port's built-in list
+(GfxCacheLoad / GfxCacheLoadText; a missing, foreign or damaged file is ignored). Prewarm(seconds), called by the
+port between frames, builds the programs (PrewarmShader: one that fails to build is skipped, not fatal) and fills
+the pool. GfxRenderingAPI::mTexStats and the new ShaderStats fields count uploads, allocations and pre-warm work
+for a port's perf log.
+---
+ include/fast/backends/gfx_opengl.h        |  27 +++
+ include/fast/backends/gfx_rendering_api.h |  24 +++
+ include/fast/interpreter.h                |  14 +-
+ src/fast/backends/gfx_opengl.cpp          | 241 +++++++++++++++++++++-
+ src/fast/interpreter.cpp                  | 156 ++++++++++++++
+ 5 files changed, 454 insertions(+), 8 deletions(-)
+
+diff --git a/include/fast/backends/gfx_opengl.h b/include/fast/backends/gfx_opengl.h
+index d03410d..5349b36 100644
+--- a/include/fast/backends/gfx_opengl.h
++++ b/include/fast/backends/gfx_opengl.h
+@@ -2,6 +2,9 @@
+ #pragma once
+ 
+ #include <memory>
++#include <deque>
++#include <map>
++#include <unordered_map>
+ #include "gfx_rendering_api.h"
+ #include "../interpreter.h"
+ 
+@@ -72,6 +75,8 @@ struct TextureInfo {
+     uint16_t width;
+     uint16_t height;
+     uint16_t filtering;
++    // the sampler state SetSamplerParameters gave the id (the GL defaults until then), for the upload pool's swaps
++    GLint minFilter = GL_NEAREST_MIPMAP_LINEAR, magFilter = GL_LINEAR, wrapS = GL_REPEAT, wrapT = GL_REPEAT;
+ };
+ 
+ /**
+@@ -145,7 +150,29 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+     void ReadDepthGridBegin(int fbId, const std::vector<float>& xs, const std::vector<float>& ys) override;
+     void ReadDepthGridFinish(uint16_t* out) override;
+     /** @} */
++    bool TexturePoolFill() override;
++    void PrewarmSubmit() override;
++    ShaderProgram* PrewarmShader(uint64_t shader_id0, uint64_t shader_id1) override;
++    void TexPoolSetTarget(uint32_t width, uint32_t height, uint32_t count) override;
++    void TexPoolTargets(std::vector<std::array<uint32_t, 3>>& out) override;
+   private:
++    GLuint TexStorage(GLuint id) const;
++    GLuint TexPoolNew(uint32_t width, uint32_t height);
++    void TexPoolPut(uint32_t key, GLuint name);
++    GLuint TexPoolTake(uint32_t key);
++    void TexPoolEndBurst();
++    void TexUpload(const uint8_t* rgba32_buf, uint32_t width, uint32_t height);
++    static constexpr uint64_t kTexPoolMaxBytes = 64ull << 20;
++    static constexpr uint32_t kTexPoolMaxTarget = 256;
++    static constexpr size_t kUploadRingBytes = 8u << 20;
++    std::unordered_map<GLuint, GLuint> mTexStorage;            // id -> the GL texture holding its image
++    std::unordered_map<uint32_t, std::deque<GLuint>> mTexPool; // width << 16 | height -> free textures, oldest first
++    std::map<uint32_t, uint32_t> mTexTarget;                   // the pool size to keep per size (TexturePoolFill)
++    std::unordered_map<uint32_t, uint32_t> mTexBurst;          // textures allocated this frame, per size
++    uint64_t mTexPoolBytes = 0;
++    bool mTexPoolOn = true, mTexPboOn = true, mShaderMayFail = false;
++    GLuint mUploadPbo = 0;
++    size_t mUploadPboOff = 0;
+     void SetUniforms(ShaderProgram* prg) const;
+     std::string BuildFsShader(const CCFeatures& cc_features);
+     void SetPerDrawUniforms();
+diff --git a/include/fast/backends/gfx_rendering_api.h b/include/fast/backends/gfx_rendering_api.h
+index dabc9ce..8bcda00 100644
+--- a/include/fast/backends/gfx_rendering_api.h
++++ b/include/fast/backends/gfx_rendering_api.h
+@@ -5,6 +5,7 @@
+ #include <unordered_map>
+ #include <set>
+ #include <vector>
++#include <array>
+ #include "imconfig.h"
+ 
+ namespace Fast {
+@@ -118,6 +119,29 @@ class GfxRenderingAPI {
+         }
+     }
+ 
++    // Texture upload pool, for a port that wants no allocation in a frame's uploads: TexturePoolFill allocates one
++    // texture toward the per-size targets (call it between frames, with time to spare) and returns false when none
++    // is needed. The targets grow by themselves to the most textures of a size allocated in one frame; a port can
++    // save them (TexPoolTargets) and set them in the next session (TexPoolSetTarget). Counters for a perf log.
++    virtual bool TexturePoolFill() {
++        return false;
++    }
++    // build a program ahead (Interpreter::Prewarm), as CreateAndLoadNewShader; nullptr if it does not build
++    virtual ShaderProgram* PrewarmShader(uint64_t shader_id0, uint64_t shader_id1) {
++        return CreateAndLoadNewShader(shader_id0, shader_id1);
++    }
++    // the end of a pre-warm (Interpreter::Prewarm): send its work to the GPU
++    virtual void PrewarmSubmit() {
++    }
++    virtual void TexPoolSetTarget(uint32_t width, uint32_t height, uint32_t count) {
++    }
++    virtual void TexPoolTargets(std::vector<std::array<uint32_t, 3>>& out) {
++        out.clear();
++    }
++    struct TexStats {
++        uint64_t uploads = 0, texels = 0, us = 0, allocated = 0, pooled = 0;
++    } mTexStats;
++
+   protected:
+     std::vector<uint16_t> mAsyncColor, mAsyncDepth;
+     int8_t mCurrentDepthTest = 0;
+diff --git a/include/fast/interpreter.h b/include/fast/interpreter.h
+index 00a291b..b7d379b 100644
+--- a/include/fast/interpreter.h
++++ b/include/fast/interpreter.h
+@@ -437,8 +437,20 @@ class Interpreter {
+     // grid also answers ReadbackGridDepth for any native pixel of that frame.
+     // new shader programs built (compile + link) and the time spent, in microseconds (a port's perf log)
+     struct ShaderStats {
+-        uint64_t built = 0, us = 0;
++        uint64_t built = 0, us = 0, prewarmed = 0, prewarmUs = 0, prewarmFailed = 0;
+     } mShaderStats;
++    // Pre-warming, for a port with time to spare between frames: the shader programs a session built and the
++    // texture-pool targets (GfxRenderingAPI::TexturePoolFill) are saved to a file (GfxCacheSave) and loaded in the
++    // next session (GfxCacheLoad); Prewarm builds the programs (in the order first used) and fills the pool, so a
++    // scene's first frame finds them. Nothing drawn changes. Load ignores a missing, foreign or damaged file.
++    bool GfxCacheLoad(const std::string& path);
++    bool GfxCacheLoadText(const std::string& text); // the same from memory (e.g. a port's built-in list); adds
++    bool GfxCacheSave(const std::string& path); // only when there is something new; false on a write error
++    bool Prewarm(double seconds);               // work up to `seconds`; false if there was nothing to do
++    std::vector<std::pair<uint64_t, uint64_t>> mShadersSeen; // in the order first built or loaded
++    std::set<std::pair<uint64_t, uint64_t>> mShadersSeenSet;
++    size_t mPrewarmNext = 0;
++    std::string mGfxCacheSaved;
+     bool mReadbackAsync = false;
+     void FinishReadbacks();
+     // read the whole native depth grid at the end of the next Run() (as if every pixel were requested)
+diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
+index 0bb4bc6..7fd8bac 100644
+--- a/src/fast/backends/gfx_opengl.cpp
++++ b/src/fast/backends/gfx_opengl.cpp
+@@ -9,7 +9,11 @@
+ #include <string.h>
+ #endif
+ 
++#include <chrono>
++#include <cstdlib>
++#include <cstring>
+ #include <map>
++#include <algorithm>
+ #include <unordered_map>
+ 
+ #ifndef _LANGUAGE_C
+@@ -491,6 +495,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+     glShaderSource(vertex_shader, 1, &sources[0], &lengths[0]);
+     glCompileShader(vertex_shader);
+     glGetShaderiv(vertex_shader, GL_COMPILE_STATUS, &success);
++    if (!success && mShaderMayFail) {
++        glDeleteShader(vertex_shader);
++        return nullptr;
++    }
+     if (!success) {
+         GLint max_length = 0;
+         glGetShaderiv(vertex_shader, GL_INFO_LOG_LENGTH, &max_length);
+@@ -511,6 +519,11 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+     glShaderSource(fragment_shader, 1, &sources[1], &lengths[1]);
+     glCompileShader(fragment_shader);
+     glGetShaderiv(fragment_shader, GL_COMPILE_STATUS, &success);
++    if (!success && mShaderMayFail) {
++        glDeleteShader(vertex_shader);
++        glDeleteShader(fragment_shader);
++        return nullptr;
++    }
+     if (!success) {
+         GLint max_length = 0;
+         glGetShaderiv(fragment_shader, GL_INFO_LOG_LENGTH, &max_length);
+@@ -531,6 +544,15 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+     glAttachShader(shader_program, vertex_shader);
+     glAttachShader(shader_program, fragment_shader);
+     glLinkProgram(shader_program);
++    if (mShaderMayFail) {
++        glGetProgramiv(shader_program, GL_LINK_STATUS, &success);
++        if (!success) {
++            glDeleteProgram(shader_program);
++            glDeleteShader(vertex_shader);
++            glDeleteShader(fragment_shader);
++            return nullptr;
++        }
++    }
+ 
+     size_t cnt = 0;
+ 
+@@ -645,6 +667,13 @@ GLuint GfxRenderingAPIOGL::NewTexture() {
+ }
+ 
+ void GfxRenderingAPIOGL::DeleteTexture(uint32_t texID) {
++    auto it = mTexStorage.find(texID);
++    if (it != mTexStorage.end()) {
++        if (it->second != 0 && texID < textures.size()) {
++            TexPoolPut((uint32_t)textures[texID].width << 16 | textures[texID].height, it->second);
++        }
++        mTexStorage.erase(it);
++    }
+     glDeleteTextures(1, &texID);
+ }
+ 
+@@ -653,21 +682,210 @@ void GfxRenderingAPIOGL::SelectTexture(int tile, GLuint texture_id) {
+         mLastActiveTexture = tile;
+         glActiveTexture(GL_TEXTURE0 + tile);
+     }
+-    if (mLastBoundTextures[tile] != texture_id) {
+-        mLastBoundTextures[tile] = texture_id;
+-        glBindTexture(GL_TEXTURE_2D, texture_id);
++    const GLuint name = TexStorage(texture_id);
++    if (mLastBoundTextures[tile] != name) {
++        mLastBoundTextures[tile] = name;
++        glBindTexture(GL_TEXTURE_2D, name);
+     }
+     mCurrentTextureIds[tile] = texture_id;
+     mCurrentTile = tile;
+ }
+ 
++// The upload pool (TexturePoolFill): an id's image lives in a GL texture of its own size, taken from the pool of
++// that size when there is one; the texture it held before goes back to the pool of its size. A re-upload of the same
++// size rotates to the oldest pooled texture of that size (one the GPU has most likely finished with). The texels
++// come through a pixel-unpack buffer ring. So an upload neither allocates (glTexImage2D) nor waits for the GPU.
++GLuint GfxRenderingAPIOGL::TexStorage(GLuint id) const {
++    auto it = mTexStorage.find(id);
++    return it == mTexStorage.end() ? id : it->second;
++}
++
++GLuint GfxRenderingAPIOGL::TexPoolNew(uint32_t width, uint32_t height) {
++    GLuint name;
++    glGenTextures(1, &name);
++    glBindTexture(GL_TEXTURE_2D, name);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    return name;
++}
++
++void GfxRenderingAPIOGL::TexPoolPut(uint32_t key, GLuint name) {
++    const uint64_t bytes = (uint64_t)(key >> 16) * (key & 0xFFFF) * 4;
++    if (mTexPoolBytes + bytes > kTexPoolMaxBytes) {
++        glDeleteTextures(1, &name);
++        return;
++    }
++    mTexPoolBytes += bytes;
++    mTexPool[key].push_back(name);
++}
++
++GLuint GfxRenderingAPIOGL::TexPoolTake(uint32_t key) {
++    auto it = mTexPool.find(key);
++    if (it == mTexPool.end() || it->second.empty()) {
++        return 0;
++    }
++    const GLuint name = it->second.front();
++    it->second.pop_front();
++    mTexPoolBytes -= (uint64_t)(key >> 16) * (key & 0xFFFF) * 4;
++    return name;
++}
++
++void GfxRenderingAPIOGL::TexPoolSetTarget(uint32_t width, uint32_t height, uint32_t count) {
++    if (width == 0 || height == 0 || width > 0xFFFF || height > 0xFFFF) {
++        return;
++    }
++    uint32_t& t = mTexTarget[width << 16 | height];
++    t = std::max(t, std::min<uint32_t>(count, kTexPoolMaxTarget));
++}
++
++void GfxRenderingAPIOGL::TexPoolTargets(std::vector<std::array<uint32_t, 3>>& out) {
++    TexPoolEndBurst();
++    out.clear();
++    for (const auto& t : mTexTarget) {
++        out.push_back({ t.first >> 16, t.first & 0xFFFF, t.second });
++    }
++    std::sort(out.begin(), out.end());
++}
++
++void GfxRenderingAPIOGL::TexPoolEndBurst() {
++    for (auto& b : mTexBurst) {
++        uint32_t& t = mTexTarget[b.first];
++        t = std::max(t, std::min<uint32_t>(b.second, kTexPoolMaxTarget));
++    }
++    mTexBurst.clear();
++}
++
++bool GfxRenderingAPIOGL::TexturePoolFill() {
++    if (!mTexPoolOn) {
++        return false;
++    }
++    for (const auto& t : mTexTarget) {
++        auto it = mTexPool.find(t.first);
++        if (it != mTexPool.end() && it->second.size() >= t.second) {
++            continue;
++        }
++        const uint64_t bytes = (uint64_t)(t.first >> 16) * (t.first & 0xFFFF) * 4;
++        if (mTexPoolBytes + bytes > kTexPoolMaxBytes) {
++            continue;
++        }
++        GLint prev = 0;
++        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
++        const GLuint name = TexPoolNew(t.first >> 16, t.first & 0xFFFF);
++        glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
++        TexPoolPut(t.first, name);
++        mTexStats.pooled++;
++        return true;
++    }
++    return false;
++}
++
++ShaderProgram* GfxRenderingAPIOGL::PrewarmShader(uint64_t shader_id0, uint64_t shader_id1) {
++    mShaderMayFail = true; // an id from a file: a program that does not build is skipped, not fatal
++    ShaderProgram* prg = CreateAndLoadNewShader(shader_id0, shader_id1);
++    mShaderMayFail = false;
++    return prg;
++}
++
++void GfxRenderingAPIOGL::PrewarmSubmit() {
++    glFlush(); // the pre-warm's work goes to the GPU now, not with the next frame's
++}
++
++void GfxRenderingAPIOGL::TexUpload(const uint8_t* rgba32_buf, uint32_t width, uint32_t height) {
++    const size_t bytes = (size_t)width * height * 4;
++    if (!mTexPboOn || bytes > kUploadRingBytes / 4) {
++        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba32_buf);
++        return;
++    }
++    if (mUploadPbo == 0) {
++        glGenBuffers(1, &mUploadPbo);
++        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, mUploadPbo);
++        glBufferData(GL_PIXEL_UNPACK_BUFFER, kUploadRingBytes, nullptr, GL_STREAM_DRAW);
++        mUploadPboOff = 0;
++    } else {
++        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, mUploadPbo);
++    }
++    if (mUploadPboOff + bytes > kUploadRingBytes) {
++        // the ring wrapped: a new store (orphaning the old, which the GPU may still read)
++        glBufferData(GL_PIXEL_UNPACK_BUFFER, kUploadRingBytes, nullptr, GL_STREAM_DRAW);
++        mUploadPboOff = 0;
++    }
++    void* dst = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, (GLintptr)mUploadPboOff, (GLsizeiptr)bytes,
++                                 GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
++    if (dst == nullptr) {
++        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++        mTexPboOn = false;
++        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba32_buf);
++        return;
++    }
++    memcpy(dst, rgba32_buf, bytes);
++    glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
++    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
++                    (const void*)(uintptr_t)mUploadPboOff);
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++    mUploadPboOff += (bytes + 255) & ~(size_t)255;
++}
++
+ void GfxRenderingAPIOGL::UploadTexture(const uint8_t* rgba32_buf, uint32_t width, uint32_t height) {
+     if (width == 0 || height == 0) {
+         return;
+     }
+-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba32_buf);
+-    textures[mCurrentTextureIds[mCurrentTile]].width = width;
+-    textures[mCurrentTextureIds[mCurrentTile]].height = height;
++    const auto t0 = std::chrono::steady_clock::now();
++    const GLuint id = mCurrentTextureIds[mCurrentTile];
++    TextureInfo& T = textures[id];
++    if (!mTexPoolOn || width > 0xFFFF || height > 0xFFFF) {
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba32_buf);
++    } else {
++        const uint32_t key = width << 16 | height;
++        const GLuint old = TexStorage(id);
++        const bool had = mTexStorage.count(id) != 0 && old != 0;
++        GLuint name;
++        if (had && T.width == width && T.height == height) {
++            name = TexPoolTake(key); // rotate to the oldest pooled texture of this size
++            if (name != 0) {
++                TexPoolPut(key, old);
++            } else {
++                name = old;
++            }
++        } else {
++            if (had) {
++                TexPoolPut((uint32_t)T.width << 16 | T.height, old);
++            }
++            name = TexPoolTake(key);
++            if (name == 0) {
++                name = TexPoolNew(width, height);
++                mTexBurst[key]++;
++                mTexStats.allocated++;
++            }
++        }
++        mTexStorage[id] = name;
++        // the id's GL object changed: bind the new one wherever the id is bound, with the id's sampler state
++        for (int u = 0; u < SHADER_MAX_TEXTURES; u++) {
++            if (mCurrentTextureIds[u] == id && (u == mCurrentTile || mLastBoundTextures[u] != name)) {
++                if (mLastActiveTexture != u) {
++                    mLastActiveTexture = u;
++                    glActiveTexture(GL_TEXTURE0 + u);
++                }
++                glBindTexture(GL_TEXTURE_2D, name);
++                mLastBoundTextures[u] = name;
++            }
++        }
++        if (mLastActiveTexture != mCurrentTile) {
++            mLastActiveTexture = mCurrentTile;
++            glActiveTexture(GL_TEXTURE0 + mCurrentTile);
++        }
++        if (name != old) {
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, T.minFilter);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, T.magFilter);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, T.wrapS);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, T.wrapT);
++        }
++        TexUpload(rgba32_buf, width, height);
++    }
++    T.width = width;
++    T.height = height;
++    mTexStats.uploads++;
++    mTexStats.texels += (uint64_t)width * height;
++    mTexStats.us += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
++                        std::chrono::steady_clock::now() - t0).count();
+ }
+ 
+ #ifdef USE_OPENGLES
+@@ -701,9 +919,13 @@ void GfxRenderingAPIOGL::SetSamplerParameters(int tile, bool linear_filter, uint
+     const GLint filter = linear_filter && mCurrentFilterMode == FILTER_LINEAR ? GL_LINEAR : GL_NEAREST;
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+-    textures[mCurrentTextureIds[tile]].filtering = !linear_filter ? FILTER_LINEAR : FILTER_THREE_POINT;
++    TextureInfo& T = textures[mCurrentTextureIds[tile]];
++    T.filtering = !linear_filter ? FILTER_LINEAR : FILTER_THREE_POINT;
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gfx_cm_to_opengl(cms));
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gfx_cm_to_opengl(cmt));
++    T.minFilter = T.magFilter = filter;
++    T.wrapS = (GLint)gfx_cm_to_opengl(cms);
++    T.wrapT = (GLint)gfx_cm_to_opengl(cmt);
+ }
+ 
+ void GfxRenderingAPIOGL::SetDepthTestAndMask(bool depth_test, bool z_upd) {
+@@ -845,12 +1067,17 @@ void GfxRenderingAPIOGL::Init() {
+ #endif
+ 
+     sOGLResourceManager = mResourceManager;
++    const char* pool = getenv("PORT_TEX_POOL"); // 0: glTexImage2D per upload, as before
++    mTexPoolOn = pool == nullptr || strcmp(pool, "0") != 0;
++    const char* pbo = getenv("PORT_TEX_PBO");
++    mTexPboOn = mTexPoolOn && (pbo == nullptr || strcmp(pbo, "0") != 0);
+ }
+ 
+ void GfxRenderingAPIOGL::OnResize() {
+ }
+ 
+ void GfxRenderingAPIOGL::StartFrame() {
++    TexPoolEndBurst();
+     mFrameCount++;
+ }
+ 
+diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
+index 0abda58..28018da 100644
+--- a/src/fast/interpreter.cpp
++++ b/src/fast/interpreter.cpp
+@@ -158,10 +158,166 @@ ShaderProgram* Interpreter::LookupOrCreateShaderProgram(uint64_t id0, uint64_t i
+         mShaderStats.us += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - t0).count();
+         mRenderingState.mShaderProgram = prg;
++        if (mShadersSeenSet.insert({ id0, id1 }).second) {
++            mShadersSeen.push_back({ id0, id1 });
++        }
+     }
+     return prg;
+ }
+ 
++// The pre-warm cache file: a header line, "shader <id0> <id1>" (hex) and "texture <width> <height> <count>" lines,
++// then "end <FNV-1a 64 of every byte before this line>" (hex). Anything else, or a wrong sum: the file is ignored.
++static constexpr const char* kGfxCacheHeader = "fast3d-prewarm 1\n";
++static constexpr size_t kGfxCacheMaxEntries = 8192;
++
++static uint64_t GfxCacheSum(const std::string& text) {
++    uint64_t h = 0xcbf29ce484222325ull;
++    for (unsigned char c : text) {
++        h = (h ^ c) * 0x100000001b3ull;
++    }
++    return h;
++}
++
++bool Interpreter::GfxCacheLoad(const std::string& path) {
++    FILE* f = fopen(path.c_str(), "rb");
++    if (f == nullptr) {
++        return false;
++    }
++    std::string text;
++    char buf[4096];
++    size_t n;
++    while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && text.size() < (1u << 20)) {
++        text.append(buf, n);
++    }
++    fclose(f);
++    if (!GfxCacheLoadText(text)) {
++        return false;
++    }
++    mGfxCacheSaved = text;
++    return true;
++}
++
++bool Interpreter::GfxCacheLoadText(const std::string& text) {
++    const size_t endAt = text.rfind("end ");
++    if (text.compare(0, strlen(kGfxCacheHeader), kGfxCacheHeader) != 0 || endAt == std::string::npos ||
++        (endAt > 0 && text[endAt - 1] != '\n')) {
++        return false;
++    }
++    unsigned long long sum = 0;
++    int used = 0;
++    if (sscanf(text.c_str() + endAt, "end %llx\n%n", &sum, &used) != 1 || endAt + used != text.size() ||
++        sum != GfxCacheSum(text.substr(0, endAt))) {
++        return false;
++    }
++    std::vector<std::pair<uint64_t, uint64_t>> shaders;
++    std::vector<std::array<uint32_t, 3>> textures;
++    size_t at = strlen(kGfxCacheHeader);
++    while (at < endAt) {
++        const size_t eol = text.find('\n', at);
++        if (eol == std::string::npos || eol > endAt) {
++            return false;
++        }
++        const std::string line = text.substr(at, eol - at);
++        at = eol + 1;
++        unsigned long long a = 0, b = 0;
++        unsigned w = 0, h = 0, c = 0;
++        used = 0;
++        if (sscanf(line.c_str(), "shader %llx %llx%n", &a, &b, &used) == 2 && (size_t)used == line.size()) {
++            shaders.push_back({ a, b });
++        } else if (sscanf(line.c_str(), "texture %u %u %u%n", &w, &h, &c, &used) == 3 && (size_t)used == line.size() &&
++                   w > 0 && h > 0 && w <= 4096 && h <= 4096) {
++            textures.push_back({ w, h, c });
++        } else {
++            return false;
++        }
++        if (shaders.size() + textures.size() > kGfxCacheMaxEntries) {
++            return false;
++        }
++    }
++    for (const auto& id : shaders) {
++        if (mShadersSeenSet.insert(id).second) {
++            mShadersSeen.push_back(id);
++        }
++    }
++    for (const auto& t : textures) {
++        mRapi->TexPoolSetTarget(t[0], t[1], t[2]);
++    }
++    return true;
++}
++
++bool Interpreter::GfxCacheSave(const std::string& path) {
++    std::string text = kGfxCacheHeader;
++    char line[96];
++    for (const auto& id : mShadersSeen) {
++        snprintf(line, sizeof(line), "shader %llx %llx\n", (unsigned long long)id.first,
++                 (unsigned long long)id.second);
++        text += line;
++    }
++    std::vector<std::array<uint32_t, 3>> textures;
++    mRapi->TexPoolTargets(textures);
++    for (const auto& t : textures) {
++        snprintf(line, sizeof(line), "texture %u %u %u\n", t[0], t[1], t[2]);
++        text += line;
++    }
++    snprintf(line, sizeof(line), "end %llx\n", (unsigned long long)GfxCacheSum(text));
++    text += line;
++    if (text == mGfxCacheSaved) {
++        return true;
++    }
++    const std::string tmp = path + ".tmp";
++    FILE* f = fopen(tmp.c_str(), "wb");
++    if (f == nullptr) {
++        return false;
++    }
++    const bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
++    if (fclose(f) != 0 || !ok) {
++        remove(tmp.c_str());
++        return false;
++    }
++#ifdef _WIN32
++    remove(path.c_str()); // rename does not replace on Windows
++#endif
++    if (rename(tmp.c_str(), path.c_str()) != 0) {
++        remove(tmp.c_str());
++        return false;
++    }
++    mGfxCacheSaved = text;
++    return true;
++}
++
++bool Interpreter::Prewarm(double seconds) {
++    const auto t0 = std::chrono::steady_clock::now();
++    const auto until = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
++                                std::chrono::duration<double>(seconds));
++    bool did = false;
++    do {
++        if (mPrewarmNext < mShadersSeen.size()) {
++            // a build cannot be cut short: start one only if it should end in time (its time so far, on average)
++            const uint64_t est = mShaderStats.prewarmed != 0 ? mShaderStats.prewarmUs / mShaderStats.prewarmed : 0;
++            if (did && std::chrono::steady_clock::now() + std::chrono::microseconds(est) > until) {
++                break;
++            }
++            const auto id = mShadersSeen[mPrewarmNext++];
++            if (mRapi->LookupShader(id.first, id.second) == nullptr) {
++                const auto s0 = std::chrono::steady_clock::now();
++                mRapi->UnloadShader(mRenderingState.mShaderProgram);
++                mRenderingState.mShaderProgram = mRapi->PrewarmShader(id.first, id.second);
++                mShaderStats.prewarmed++;
++                mShaderStats.prewarmFailed += mRenderingState.mShaderProgram == nullptr;
++                mShaderStats.prewarmUs += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
++                                              std::chrono::steady_clock::now() - s0).count();
++            }
++        } else if (!mRapi->TexturePoolFill()) {
++            break;
++        }
++        did = true;
++    } while (std::chrono::steady_clock::now() < until);
++    if (did) {
++        mRapi->PrewarmSubmit();
++    }
++    return did;
++}
++
+ const char* Interpreter::CCMUXtoStr(uint32_t ccmux) {
+     static constexpr std::array tbl = {
+         "G_CCMUX_COMBINED",

@@ -44,6 +44,7 @@
 #include <cstring>
 #include <memory>
 #include <set>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -61,6 +62,7 @@
 #include "live_backend.h" /* live_depth_now */
 #include "port_fast3d.h"
 #include "port_fast3d_native.h"
+#include "prewarm_seed.h"
 #include "../port_fb_impl.h"
 extern "C" {
 #include "../../settings.h"
@@ -1366,8 +1368,59 @@ PortFast3dReadbacks port_fast3d_readbacks() {
         r.depthPixels = st.depthPixels;
         r.shaders = sState->gfx->mShaderStats.built;
         r.shaderUs = sState->gfx->mShaderStats.us;
+        r.prewarmShaders = sState->gfx->mShaderStats.prewarmed;
+        r.prewarmUs = sState->gfx->mShaderStats.prewarmUs;
+        const auto& t = sState->rapi->mTexStats;
+        r.texUploads = t.uploads;
+        r.texUs = t.us;
+        r.texAllocated = t.allocated;
+        r.texPooled = t.pooled;
     }
     return r;
+}
+
+/* plan 36: the scene-start hitches. A session's shader programs and texture-pool sizes go to the cache file
+ * (LUS Interpreter::GfxCacheSave); the next session builds / allocates them in the main loop's waits
+ * (port_fast3d_prewarm), before the scenes that use them. Rendering is unchanged. */
+namespace {
+std::string sPrewarmPath;
+bool sPrewarmLoaded = false;
+} // namespace
+
+void port_fast3d_prewarm_file(const char* path) {
+    sPrewarmPath = path != nullptr ? path : "";
+    sPrewarmLoaded = false;
+}
+
+/* the built-in list (prewarm_seed.h), then the file: the first session pre-warms too */
+void prewarm_load(State& s) {
+    if (sPrewarmLoaded) {
+        return;
+    }
+    sPrewarmLoaded = true;
+    const bool seed = s.gfx->GfxCacheLoadText(kPrewarmSeed);
+    const size_t n = s.gfx->mShadersSeen.size();
+    const bool ok = !sPrewarmPath.empty() && s.gfx->GfxCacheLoad(sPrewarmPath);
+    std::printf("native: pre-warm: %zu shader programs built in%s, %zu more from %s (%s)\n", n,
+                seed ? "" : " (not valid)", s.gfx->mShadersSeen.size() - n,
+                sPrewarmPath.empty() ? "no file" : sPrewarmPath.c_str(), ok ? "read" : "none or not valid");
+}
+
+bool port_fast3d_prewarm(double seconds) {
+    State* s = sState;
+    if (s == nullptr) {
+        return false;
+    }
+    prewarm_load(*s);
+    return s->gfx->Prewarm(seconds);
+}
+
+bool port_fast3d_prewarm_save() {
+    if (sState == nullptr || sPrewarmPath.empty()) {
+        return true;
+    }
+    prewarm_load(*sState);
+    return sState->gfx->GfxCacheSave(sPrewarmPath);
 }
 
 void port_fast3d_end_frame() {

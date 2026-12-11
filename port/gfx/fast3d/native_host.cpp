@@ -110,6 +110,8 @@ struct PerfAcc {
     double simMax = 0, renderMax = 0, presentMax = 0, iterMax = 0, busyMax = 0;
     uint32_t steps = 0, presented = 0, depthNowN = 0, rbColor = 0, rbDepth = 0, iters = 0, spikes = 0, catchUp = 0;
     uint32_t shaders = 0, skipped = 0;
+    double tex = 0, prewarm = 0;
+    uint32_t texUploads = 0, texAllocated = 0, prewarmShaders = 0, texPooled = 0;
 };
 struct Perf {
     bool on = false;
@@ -124,6 +126,9 @@ struct Perf {
     uint64_t totalSteps = 0, totalSpikes = 0;
     double worstIter = 0;
     uint32_t worstStep = 0;
+    double slowBusy = 1e9;  /* PORT_PERF_BUSY=ms: a SLOW line also for an iteration busy that long (plan 36) */
+    double worstBusy = 0;
+    uint32_t worstBusyStep = 0;
 };
 Perf sPerf;
 
@@ -158,6 +163,8 @@ struct Host {
     uint32_t skippedSwaps = 0;
     uint32_t interpFrames = 0, presented = 0;
     bool asyncReadbacks = true;
+    bool prewarm = false;     /* plan 36: shader programs / textures made in the loop's waits (port_fast3d_prewarm) */
+    double prewarmSaved = 0;  /* when the cache file was last written */
 };
 Host* sHost;
 
@@ -263,6 +270,11 @@ void perf_take_readbacks(PerfAcc& a) {
     a.rb += (double)((r.colorUs - sPerf.rb0.colorUs) + (r.depthUs - sPerf.rb0.depthUs)) / 1000.0;
     a.shaders += (uint32_t)(r.shaders - sPerf.rb0.shaders);
     a.shader += (double)(r.shaderUs - sPerf.rb0.shaderUs) / 1000.0;
+    a.tex += (double)(r.texUs - sPerf.rb0.texUs) / 1000.0;
+    a.texUploads += (uint32_t)(r.texUploads - sPerf.rb0.texUploads);
+    a.texAllocated += (uint32_t)(r.texAllocated - sPerf.rb0.texAllocated);
+    a.prewarmShaders += (uint32_t)(r.prewarmShaders - sPerf.rb0.prewarmShaders);
+    a.texPooled += (uint32_t)(r.texPooled - sPerf.rb0.texPooled);
     sPerf.rb0 = r;
 }
 
@@ -277,6 +289,12 @@ void perf_add(PerfAcc& d, const PerfAcc& a) {
     d.events += a.events;
     d.shader += a.shader;
     d.shaders += a.shaders;
+    d.tex += a.tex;
+    d.texUploads += a.texUploads;
+    d.texAllocated += a.texAllocated;
+    d.prewarm += a.prewarm;
+    d.prewarmShaders += a.prewarmShaders;
+    d.texPooled += a.texPooled;
     d.skipped += a.skipped;
     d.simMax = std::max(d.simMax, a.simMax);
     d.renderMax = std::max(d.renderMax, a.renderMax);
@@ -294,6 +312,9 @@ void perf_set(bool on) {
         return;
     }
     p.on = on;
+    if (env("PORT_PERF_BUSY")) {
+        p.slowBusy = std::atof(env("PORT_PERF_BUSY"));
+    }
     live_audio_perf_enable(on);
     p.it = PerfAcc();
     p.sec = PerfAcc();
@@ -321,18 +342,22 @@ void perf_iteration_end(double t) {
         a.sim += (t - p.gameSince) * 1000.0; /* the game ran to this poll without a frame */
     }
     const double busy = iter - a.idle;
-    if (iter > 50.0) {
+    if (busy > p.worstBusy) {
+        p.worstBusy = busy;
+        p.worstBusyStep = p.step;
+    }
+    if (iter > 50.0 || busy > p.slowBusy) {
         a.spikes++;
         p.totalSpikes++;
         const LiveAudioPerf au = live_audio_perf(false);
         std::fprintf(stderr,
-                     "perf: SLOW %.1f ms at step %u flow %u,%u,%u: %u steps, sim %.1f (queue %.1f, depth-now %u x = %.1f), "
-                     "render %.1f (read-backs %u colour + %u depth = %.1f, %u new shaders = %.1f), present %.1f (%u), wait %.1f, "
-                     "events %.1f; "
+                     "perf: SLOW %.1f ms (busy %.1f) at step %u flow %u,%u,%u: %u steps, sim %.1f (queue %.1f, depth-now %u x = %.1f), "
+                     "render %.1f (read-backs %u colour + %u depth = %.1f, %u new shaders = %.1f, %u texture uploads "
+                     "(%u allocated) = %.1f), present %.1f (%u), wait %.1f (pre-warm %.1f), events %.1f; "
                      "audio ring %u ms, output %d ms\n",
-                     iter, p.step, p.flow >> 16 & 0xFF, p.flow >> 8 & 0xFF, p.flow & 0xFF, a.steps,
-                     a.sim, a.queue, a.depthNowN, a.depthNow, a.render, a.rbColor, a.rbDepth, a.rb, a.shaders, a.shader, a.present, a.presented,
-                     a.idle, a.events, au.ringMs, au.queuedMs);
+                     iter, busy, p.step, p.flow >> 16 & 0xFF, p.flow >> 8 & 0xFF, p.flow & 0xFF, a.steps,
+                     a.sim, a.queue, a.depthNowN, a.depthNow, a.render, a.rbColor, a.rbDepth, a.rb, a.shaders, a.shader, a.texUploads,
+                     a.texAllocated, a.tex, a.present, a.presented, a.idle, a.prewarm, a.events, au.ringMs, au.queuedMs);
     }
     if (iter > p.worstIter) {
         p.worstIter = iter;
@@ -355,12 +380,14 @@ void perf_iteration_end(double t) {
         std::fprintf(stderr,
                      "perf: %.0f s step %u flow %u,%u,%u: %.1f steps/s, %.1f frames/s (%u not shown), %u iterations (%u caught up, %u > 50 ms, "
                      "max %.1f, busy max %.1f) | sim %.1f / %.1f | queue %.2f | depth-now %u = %.1f ms | render %.1f / %.1f | "
-                     "read-backs %u colour + %u depth = %.1f ms | shaders %u = %.1f ms | present %.1f / %.1f | wait %.1f ms/s | events %.1f ms/s | "
+                     "read-backs %u colour + %u depth = %.1f ms | shaders %u = %.1f ms | textures %u (%u allocated) = %.1f ms | "
+                     "pre-warm %u shaders + %u textures = %.1f ms | present %.1f / %.1f | wait %.1f ms/s | events %.1f ms/s | "
                      "audio %s ring %u ms, output %d ms, dry max %.0f ms, write max %.0f ms, underruns +%u, trimmed +%u ms, "
                      "game overruns +%u\n",
                      t - p.startT, p.step, p.flow >> 16 & 0xFF, p.flow >> 8 & 0xFF, p.flow & 0xFF, S.steps / secs, S.presented / secs, S.skipped, S.iters,
                      S.catchUp, S.spikes, S.iterMax, S.busyMax, S.sim / n, S.simMax, S.queue / n, S.depthNowN, S.depthNow,
-                     S.render / n, S.renderMax, S.rbColor, S.rbDepth, S.rb, S.shaders, S.shader, S.present / std::max(1u, S.presented), S.presentMax,
+                     S.render / n, S.renderMax, S.rbColor, S.rbDepth, S.rb, S.shaders, S.shader, S.texUploads, S.texAllocated, S.tex,
+                     S.prewarmShaders, S.texPooled, S.prewarm, S.present / std::max(1u, S.presented), S.presentMax,
                      S.idle / secs, S.events / secs, au.output, au.ringMs, au.queuedMs, au.dryMaxMs, au.putMaxMs,
                      au.underruns - p.underruns0, au.trimmedMs - p.trimmed0, au.overruns - p.overruns0);
         p.underruns0 = au.underruns;
@@ -508,6 +535,17 @@ extern "C" unsigned port_native_open(void) {
     /* plan 33: the frame's read-backs finish while the game waits for its next step, not in the step */
     h->asyncReadbacks = !(env("PORT_READBACK_SYNC") && std::strcmp(env("PORT_READBACK_SYNC"), "0") != 0);
     port_fast3d_async_readbacks(h->asyncReadbacks);
+    /* plan 36: the pre-warm cache next to the settings file (PORT_PREWARM=0: none). PORT_PREWARM_RECORD=FILE: write
+     * that file at exit, real time or not (port/tools/prewarm-seed.sh) */
+    if (env("PORT_PREWARM_RECORD")) {
+        port_fast3d_prewarm_file(env("PORT_PREWARM_RECORD"));
+    } else if (!(env("PORT_PREWARM") && std::strcmp(env("PORT_PREWARM"), "0") == 0)) {
+        std::string dir = port_settings_path();
+        const size_t slash = dir.find_last_of("/\\");
+        dir = slash == std::string::npos ? std::string() : dir.substr(0, slash + 1);
+        port_fast3d_prewarm_file((dir + "1080-gfx.cache").c_str());
+        h->prewarm = true;
+    }
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     h->win.swap();
@@ -813,15 +851,48 @@ extern "C" void port_native_frame(unsigned step) {
     }
 }
 
+/* plan 36: spend up to `seconds` of the loop's wait on pre-warming; true if there was work */
+bool prewarm(Host& h, double seconds) {
+    if (!h.prewarm || seconds < 0.002) {
+        return false;
+    }
+    const double t0 = live_now_s();
+    const bool did = port_fast3d_prewarm(seconds);
+    const double t1 = live_now_s();
+    if (sPerf.on) {
+        sPerf.it.prewarm += (t1 - t0) * 1000.0;
+    }
+    if (t1 - h.prewarmSaved > 30.0) { /* new programs / pool sizes reach the file during play, not only at exit */
+        h.prewarmSaved = t1;
+        port_fast3d_prewarm_save();
+    }
+    return did;
+}
+
 extern "C" int port_native_idle(unsigned us) {
     Host* h = sHost;
     const int k = frames_per_step();
     if (h != nullptr) {
+        if (!h->realtime) {
+            h->prewarmSaved = live_now_s();
+        }
         h->realtime = true;
         swap_pending(*h);
     }
     if (sPerf.on && h != nullptr) {
         sPerf.idleSince = live_now_s();
+    }
+    if (h != nullptr && k <= 1 && h->prewarm) {
+        /* leave 4 ms of the wait, at most 12 ms of work: the next step starts on time */
+        const double t0 = live_now_s(), wait = us * 1e-6;
+        if (prewarm(*h, std::min(0.012, wait - 0.004))) {
+            const double left = t0 + wait - live_now_s();
+            if (left > 0) {
+                std::this_thread::sleep_for(std::chrono::microseconds((long long)(left * 1e6)));
+            }
+            return 1;
+        }
+        return 0;
     }
     if (h == nullptr || k <= 1) {
         return 0;
@@ -852,6 +923,7 @@ extern "C" int port_native_idle(unsigned us) {
         pump(*h);
     }
     h->pending = false;
+    prewarm(*h, std::min(0.012, t0 + wait - live_now_s() - 0.004));
     const double left = t0 + wait - live_now_s();
     if (left > 0) {
         std::this_thread::sleep_for(std::chrono::microseconds((long long)(left * 1e6)));
@@ -887,6 +959,9 @@ extern "C" void port_native_close(void) {
     }
     complete(*h);
     swap_pending(*h);
+    if ((h->realtime || env("PORT_PREWARM_RECORD")) && !port_fast3d_prewarm_save()) {
+        std::printf("native: cannot write the pre-warm cache\n");
+    }
     std::string a = live_audio_status();
     if (a.size() > 2 && a.compare(0, 2, ", ") == 0) {
         a.erase(0, 2);
@@ -931,9 +1006,9 @@ extern "C" void port_native_close(void) {
     }
     std::printf("native: audio %s\n", a.c_str());
     if (sPerf.on) {
-        std::fprintf(stderr, "perf: total %llu steps, %llu iterations over 50 ms, the worst %.1f ms at step %u\n",
-                     (unsigned long long)sPerf.totalSteps, (unsigned long long)sPerf.totalSpikes, sPerf.worstIter,
-                     sPerf.worstStep);
+        std::fprintf(stderr, "perf: total %llu steps, %llu iterations over 50 ms, the worst %.1f ms at step %u, the busiest "
+                     "%.1f ms at step %u\n", (unsigned long long)sPerf.totalSteps, (unsigned long long)sPerf.totalSpikes,
+                     sPerf.worstIter, sPerf.worstStep, sPerf.worstBusy, sPerf.worstBusyStep);
     }
     std::fflush(stdout);
 }

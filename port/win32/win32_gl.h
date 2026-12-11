@@ -59,6 +59,7 @@
     X(glGetShaderiv, PFNGLGETSHADERIVPROC) \
     X(glGetUniformLocation, PFNGLGETUNIFORMLOCATIONPROC) \
     X(glLinkProgram, PFNGLLINKPROGRAMPROC) \
+    X(glMapBufferRange, PFNGLMAPBUFFERRANGEPROC) \
     X(glRenderbufferStorage, PFNGLRENDERBUFFERSTORAGEPROC) \
     X(glRenderbufferStorageMultisample, PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC) \
     X(glShaderSource, PFNGLSHADERSOURCEPROC) \
@@ -66,6 +67,7 @@
     X(glUniform1i, PFNGLUNIFORM1IPROC) \
     X(glUniform1iv, PFNGLUNIFORM1IVPROC) \
     X(glUniform2i, PFNGLUNIFORM2IPROC) \
+    X(glUnmapBuffer, PFNGLUNMAPBUFFERPROC) \
     X(glUseProgram, PFNGLUSEPROGRAMPROC) \
     X(glVertexAttribPointer, PFNGLVERTEXATTRIBPOINTERPROC)
 
@@ -117,6 +119,7 @@ int port_gl_load(void *(*getproc)(const char *name));
 #define glGetShaderiv port_glGetShaderiv
 #define glGetUniformLocation port_glGetUniformLocation
 #define glLinkProgram port_glLinkProgram
+#define glMapBufferRange port_glMapBufferRange
 #define glRenderbufferStorage port_glRenderbufferStorage
 #define glRenderbufferStorageMultisample port_glRenderbufferStorageMultisample
 #define glShaderSource port_glShaderSource
@@ -124,6 +127,7 @@ int port_gl_load(void *(*getproc)(const char *name));
 #define glUniform1i port_glUniform1i
 #define glUniform1iv port_glUniform1iv
 #define glUniform2i port_glUniform2i
+#define glUnmapBuffer port_glUnmapBuffer
 #define glUseProgram port_glUseProgram
 #define glVertexAttribPointer port_glVertexAttribPointer
 
