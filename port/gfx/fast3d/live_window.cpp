@@ -5,6 +5,7 @@
 #include "live_audio.h"
 #include "settings_menu.h"
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <linux/joystick.h>
 #include <sys/ioctl.h>
@@ -67,6 +68,60 @@ static void explain_display(const char* disp) {
 #define D ((Display*)dpy)
 #define ED ((EGLDisplay)edpy)
 
+/* Where the window opens: centred on one monitor. The X root can span several monitors with gaps between
+ * them (WSLg with two screens: 0,0 is in a gap, so a window there opened half off-screen). libXrandr is
+ * loaded at run time (no build dependency); the monitor is the primary one, else the one under the pointer,
+ * else the first. Without RandR (or with one monitor) the root itself is the monitor. */
+struct PortMonitor {
+    Atom name;
+    Bool primary, automatic;
+    int noutput, x, y, width, height, mwidth, mheight;
+    unsigned long* outputs;
+};
+static void pick_monitor(Display* d, int scr, int* mx, int* my, int* mw, int* mh) {
+    *mx = 0;
+    *my = 0;
+    *mw = DisplayWidth(d, scr);
+    *mh = DisplayHeight(d, scr);
+    void* lib = dlopen("libXrandr.so.2", RTLD_NOW | RTLD_LOCAL);
+    if (lib == nullptr) {
+        return;
+    }
+    auto get = (PortMonitor * (*)(Display*, Window, Bool, int*)) dlsym(lib, "XRRGetMonitors");
+    auto fre = (void (*)(PortMonitor*))dlsym(lib, "XRRFreeMonitors");
+    int n = 0;
+    PortMonitor* m = (get != nullptr && fre != nullptr) ? get(d, RootWindow(d, scr), True, &n) : nullptr;
+    if (m != nullptr && n > 0) {
+        int pick = -1;
+        for (int i = 0; i < n && pick < 0; i++) {
+            if (m[i].primary) {
+                pick = i;
+            }
+        }
+        Window r, c;
+        int px, py, wx, wy;
+        unsigned mask;
+        if (pick < 0 && XQueryPointer(d, RootWindow(d, scr), &r, &c, &px, &py, &wx, &wy, &mask)) {
+            for (int i = 0; i < n && pick < 0; i++) {
+                if (px >= m[i].x && px < m[i].x + m[i].width && py >= m[i].y && py < m[i].y + m[i].height) {
+                    pick = i;
+                }
+            }
+        }
+        if (pick < 0) {
+            pick = 0;
+        }
+        *mx = m[pick].x;
+        *my = m[pick].y;
+        *mw = m[pick].width;
+        *mh = m[pick].height;
+    }
+    if (m != nullptr) {
+        fre(m);
+    }
+    dlclose(lib);
+}
+
 bool LiveX11::open(uint32_t width, uint32_t height, const char* title, int vsync) {
     w = width;
     h = height;
@@ -84,11 +139,21 @@ bool LiveX11::open(uint32_t width, uint32_t height, const char* title, int vsync
         return false;
     }
     int scr = DefaultScreen(D);
-    win = XCreateSimpleWindow(D, RootWindow(D, scr), 0, 0, w, h, 0, BlackPixel(D, scr), BlackPixel(D, scr));
+    int mx, my, mw, mh;
+    pick_monitor(D, scr, &mx, &my, &mw, &mh);
+    /* a window bigger than the monitor shrinks to fit it (4:3 kept; the frame is letterboxed anyway) */
+    while ((w > (uint32_t)mw || h > (uint32_t)mh) && w > 320) {
+        w -= 4;
+        h -= 3;
+    }
+    int x = mx + std::max(0, (mw - (int)w) / 2), y = my + std::max(0, (mh - (int)h) / 2);
+    win = XCreateSimpleWindow(D, RootWindow(D, scr), x, y, w, h, 0, BlackPixel(D, scr), BlackPixel(D, scr));
     XStoreName(D, win, title);
     /* resizable (run 861): the frame is letterboxed at 4:3 into whatever size the window has (viewport()) */
     XSizeHints* sh = XAllocSizeHints();
-    sh->flags = PMinSize;
+    sh->flags = PMinSize | PPosition | USPosition;
+    sh->x = x;
+    sh->y = y;
     sh->min_width = 320;
     sh->min_height = 240;
     XSetWMNormalHints(D, win, sh);
