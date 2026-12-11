@@ -22,17 +22,17 @@ program with depth test / mask / decal, blend, and the target: window, or frameb
 MSAA level) and the pool targets are saved to a text file with a checksum (GfxCacheSave) and loaded in the next
 session or from a port's built-in list (GfxCacheLoad / GfxCacheLoadText; a missing, foreign or damaged file is
 ignored). Prewarm(seconds), called by the port between frames, builds the programs (PrewarmShader: one that fails to
-build is skipped, not fatal), replays each draw state not drawn yet as a degenerate triangle (no fragment) into the
-window or a 4x4 framebuffer of the same formats, restoring the GL state it touched (PrewarmDrawNext), and fills the
-pool. GfxRenderingAPI::mTexStats and the new ShaderStats fields count uploads, allocations and pre-warm work
-(prewarmDraws) for a port's perf log.
+build is skipped, not fatal), replays the draw states not drawn yet (one per call, as its pipeline is built at the
+flush) as a degenerate triangle (no fragment) into the window or a 4x4 framebuffer of the same formats, restoring
+the GL state it touched (PrewarmDrawNext), and fills the pool. GfxRenderingAPI::mTexStats and the new ShaderStats
+fields count uploads, allocations and pre-warm work (prewarmDraws) for a port's perf log.
 ---
  include/fast/backends/gfx_opengl.h        |  39 +++
  include/fast/backends/gfx_rendering_api.h |  35 ++
  include/fast/interpreter.h                |  17 +-
  src/fast/backends/gfx_opengl.cpp          | 398 +++++++++++++++++++++-
- src/fast/interpreter.cpp                  | 178 ++++++++++
- 5 files changed, 659 insertions(+), 8 deletions(-)
+ src/fast/interpreter.cpp                  | 183 ++++++++++
+ 5 files changed, 664 insertions(+), 8 deletions(-)
 
 diff --git a/include/fast/backends/gfx_opengl.h b/include/fast/backends/gfx_opengl.h
 index d03410d..b3f9d80 100644
@@ -679,10 +679,10 @@ index 0bb4bc6..5172b3a 100644
  }
  
 diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
-index 0abda58..558957a 100644
+index 0abda58..11a8b65 100644
 --- a/src/fast/interpreter.cpp
 +++ b/src/fast/interpreter.cpp
-@@ -158,10 +158,188 @@ ShaderProgram* Interpreter::LookupOrCreateShaderProgram(uint64_t id0, uint64_t i
+@@ -158,10 +158,193 @@ ShaderProgram* Interpreter::LookupOrCreateShaderProgram(uint64_t id0, uint64_t i
          mShaderStats.us += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
                                 std::chrono::steady_clock::now() - t0).count();
          mRenderingState.mShaderProgram = prg;
@@ -857,7 +857,12 @@ index 0abda58..558957a 100644
 +                mShaderStats.prewarmUs += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
 +                                              std::chrono::steady_clock::now() - s0).count();
 +            }
-+        } else if (!mRapi->PrewarmDrawNext() && !mRapi->TexturePoolFill()) {
++        } else if (!did && mRapi->PrewarmDrawNext()) {
++            // a draw's pipeline is built when the draw reaches the driver (the flush), 5-10 ms each on NVIDIA over
++            // D3D12, and a call cannot tell how long: one draw per call, alone
++            did = true;
++            break;
++        } else if (!mRapi->TexturePoolFill()) {
 +            break;
 +        }
 +        did = true;
