@@ -1,5 +1,5 @@
-/* plan 36: the built-in pre-warm list (LUS Interpreter::GfxCacheLoadText): the shader programs and texture-pool sizes
- * of the scripted sessions, so a first session (no 1080-gfx.cache yet) pre-warms too. Written by
+/* plan 36: the built-in pre-warm list (LUS Interpreter::GfxCacheLoadText): the shader programs, draw states and
+ * texture-pool sizes of the scripted sessions, so a first session (no 1080-gfx.cache yet) pre-warms too. Written by
  * port/tools/prewarm-seed.sh; regenerate it when the shader ids change (a LUS combiner change). */
 #pragma once
 static const char kPrewarmSeed[] =
@@ -27,6 +27,33 @@ static const char kPrewarmSeed[] =
     "shader d000d000081c2821 fffffffffffc0033\n"
     "shader 8012821 fffffffffffd0001\n"
     "shader d000d00010001000 fffffffffffc0012\n"
+    "draw 10001000 fffffffffffc0000 100\n"
+    "draw 1080801 fffffffffffc0001 108\n"
+    "draw d000d000a0008000 fffffffffffe0011 108\n"
+    "draw 10001000 fffffffffffc0001 108\n"
+    "draw 10008281 fffffffffffc0000 100\n"
+    "draw d000d00080000108 fffffffffffc0012 103\n"
+    "draw d000d00008012821 fffffffffffc0033 10b\n"
+    "draw d000d00080000108 fffffffffffc0017 10b\n"
+    "draw 8010801 fffffffffffc0001 108\n"
+    "draw 1080108 fffffffffffc0005 10b\n"
+    "draw 1080108 fffffffffffc0000 103\n"
+    "draw 1081000 fffffffffffd0001 109\n"
+    "draw 1080108 fffffffffffc0001 109\n"
+    "draw 8011000 fffffffffffd0001 109\n"
+    "draw 8011000 fffffffffffd0001 108\n"
+    "draw 8010801 fffffffffffc0005 108\n"
+    "draw 1080801 fffffffffffc0001 109\n"
+    "draw 108c000 fffffffffffd0001 109\n"
+    "draw 1080108 fffffffffffc0000 100\n"
+    "draw 80008000 fffffffffffc0001 108\n"
+    "draw 10001000 fffffffffffc0000 103\n"
+    "draw 1082821 fffffffffffc0001 108\n"
+    "draw d000d000081c2821 fffffffffffc0033 10b\n"
+    "draw 8012821 fffffffffffd0001 109\n"
+    "draw d000d00010001000 fffffffffffc0012 103\n"
+    "draw 10c0108 fffffffffffc0001 108\n"
+    "draw 10001000 fffffffffffc0005 10a\n"
     "texture 1 8 1\n"
     "texture 2 8 1\n"
     "texture 3 8 1\n"
@@ -217,5 +244,5 @@ static const char kPrewarmSeed[] =
     "texture 184 17 1\n"
     "texture 200 17 1\n"
     "texture 240 16 1\n"
-    "end 47216aa8a0ce641b\n"
+    "end f42ade759ccd545a\n"
     ;

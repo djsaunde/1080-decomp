@@ -1,12 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: djsaunde <1245942+djsaunde@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 20:17:28 -0500
-Subject: [PATCH 23/23] fast: texture upload pool and pre-warming of shader programs
+Subject: [PATCH 23/23] fast: texture upload pool and pre-warming of shader programs and draw states
 
 A first frame of a scene uploaded tens of new textures and built several shader programs inside the frame. On GL
-over D3D12 (Mesa d3d12, WSLg) each glTexImage2D allocates a GPU resource (0.25-1.5 ms) and copies through a
-fresh staging buffer (0.1-2 ms, up to 8 ms when it waits for a texture the GPU still reads), and a program build
-takes 2-6 ms: 1080's title demo spent 33 ms on 52 uploads and 19 ms on 7 programs in one frame.
+over D3D12 (Mesa d3d12, WSLg) each glTexImage2D allocates a GPU resource (0.25-1.5 ms) and copies through a fresh
+staging buffer (0.1-2 ms, up to 8 ms when it waits for a texture the GPU still reads), and a program build takes 2-6
+ms: 1080's title demo spent 33 ms on 52 uploads and 19 ms on 7 programs in one frame. On NVIDIA over D3D12 the first
+draw of each new (program, depth / blend / target) combination also builds a pipeline state object in the driver:
+~90 ms in the same frame.
 
 Upload pool (OpenGL backend; PORT_TEX_POOL=0 restores glTexImage2D per upload, PORT_TEX_PBO=0 the client-memory
 copy): an id's image lives in a GL texture of its size taken from a per-size pool, the texture it held before
@@ -15,35 +17,47 @@ through a pixel-unpack buffer ring (unsynchronized maps, orphaned when it wraps)
 across the swap, and every unit the id is bound to is rebound, so what is sampled is unchanged. TexturePoolFill
 allocates one texture toward per-size targets, which grow to the most textures of a size allocated in one frame.
 
-Pre-warming (Interpreter): the programs a session built (in first-use order) and the pool targets are saved to a
-text file with a checksum (GfxCacheSave) and loaded in the next session or from a port's built-in list
-(GfxCacheLoad / GfxCacheLoadText; a missing, foreign or damaged file is ignored). Prewarm(seconds), called by the
-port between frames, builds the programs (PrewarmShader: one that fails to build is skipped, not fatal) and fills
-the pool. GfxRenderingAPI::mTexStats and the new ShaderStats fields count uploads, allocations and pre-warm work
-for a port's perf log.
+Pre-warming (Interpreter): the programs a session built (in first-use order), the draw states it drew with (the
+program with depth test / mask / decal, blend, and the target: window, or framebuffer with / without depth and its
+MSAA level) and the pool targets are saved to a text file with a checksum (GfxCacheSave) and loaded in the next
+session or from a port's built-in list (GfxCacheLoad / GfxCacheLoadText; a missing, foreign or damaged file is
+ignored). Prewarm(seconds), called by the port between frames, builds the programs (PrewarmShader: one that fails to
+build is skipped, not fatal), replays each draw state not drawn yet as a degenerate triangle (no fragment) into the
+window or a 4x4 framebuffer of the same formats, restoring the GL state it touched (PrewarmDrawNext), and fills the
+pool. GfxRenderingAPI::mTexStats and the new ShaderStats fields count uploads, allocations and pre-warm work
+(prewarmDraws) for a port's perf log.
 ---
- include/fast/backends/gfx_opengl.h        |  27 +++
- include/fast/backends/gfx_rendering_api.h |  24 +++
- include/fast/interpreter.h                |  14 +-
- src/fast/backends/gfx_opengl.cpp          | 241 +++++++++++++++++++++-
- src/fast/interpreter.cpp                  | 156 ++++++++++++++
- 5 files changed, 454 insertions(+), 8 deletions(-)
+ include/fast/backends/gfx_opengl.h        |  39 +++
+ include/fast/backends/gfx_rendering_api.h |  35 ++
+ include/fast/interpreter.h                |  17 +-
+ src/fast/backends/gfx_opengl.cpp          | 398 +++++++++++++++++++++-
+ src/fast/interpreter.cpp                  | 178 ++++++++++
+ 5 files changed, 659 insertions(+), 8 deletions(-)
 
 diff --git a/include/fast/backends/gfx_opengl.h b/include/fast/backends/gfx_opengl.h
-index d03410d..5349b36 100644
+index d03410d..b3f9d80 100644
 --- a/include/fast/backends/gfx_opengl.h
 +++ b/include/fast/backends/gfx_opengl.h
-@@ -2,6 +2,9 @@
+@@ -2,6 +2,10 @@
  #pragma once
  
  #include <memory>
 +#include <deque>
++#include <set>
 +#include <map>
 +#include <unordered_map>
  #include "gfx_rendering_api.h"
  #include "../interpreter.h"
  
-@@ -72,6 +75,8 @@ struct TextureInfo {
+@@ -51,6 +55,7 @@ struct ShaderProgram {
+     GLint texture_width_location;
+     GLint texture_height_location;
+     GLint texture_filtering_location;
++    uint64_t id0, id1; // the ids it was built for (draw-state pre-warming)
+ };
+ 
+ /**
+@@ -72,6 +77,8 @@ struct TextureInfo {
      uint16_t width;
      uint16_t height;
      uint16_t filtering;
@@ -52,13 +66,16 @@ index d03410d..5349b36 100644
  };
  
  /**
-@@ -145,7 +150,29 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+@@ -145,7 +152,39 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
      void ReadDepthGridBegin(int fbId, const std::vector<float>& xs, const std::vector<float>& ys) override;
      void ReadDepthGridFinish(uint16_t* out) override;
      /** @} */
 +    bool TexturePoolFill() override;
 +    void PrewarmSubmit() override;
 +    ShaderProgram* PrewarmShader(uint64_t shader_id0, uint64_t shader_id1) override;
++    void PrewarmDrawAdd(uint64_t id0, uint64_t id1, uint32_t state) override;
++    bool PrewarmDrawNext() override;
++    void DrawStatesSeen(std::vector<std::array<uint64_t, 3>>& out) override;
 +    void TexPoolSetTarget(uint32_t width, uint32_t height, uint32_t count) override;
 +    void TexPoolTargets(std::vector<std::array<uint32_t, 3>>& out) override;
    private:
@@ -68,6 +85,13 @@ index d03410d..5349b36 100644
 +    GLuint TexPoolTake(uint32_t key);
 +    void TexPoolEndBurst();
 +    void TexUpload(const uint8_t* rgba32_buf, uint32_t width, uint32_t height);
++    uint32_t DrawState() const;
++    GLuint PrewarmTarget(bool depth, uint32_t msaa);
++    std::vector<std::array<uint64_t, 3>> mDrawSeen, mDrawQueue; // (program ids, DrawState): first use order / to do
++    std::set<std::array<uint64_t, 3>> mDrawSeenSet;
++    size_t mDrawQueueNext = 0;
++    std::map<uint32_t, GLuint> mPrewarmTargets;
++    bool mPrewarming = false;
 +    static constexpr uint64_t kTexPoolMaxBytes = 64ull << 20;
 +    static constexpr uint32_t kTexPoolMaxTarget = 256;
 +    static constexpr size_t kUploadRingBytes = 8u << 20;
@@ -83,7 +107,7 @@ index d03410d..5349b36 100644
      std::string BuildFsShader(const CCFeatures& cc_features);
      void SetPerDrawUniforms();
 diff --git a/include/fast/backends/gfx_rendering_api.h b/include/fast/backends/gfx_rendering_api.h
-index dabc9ce..8bcda00 100644
+index dabc9ce..93c70a7 100644
 --- a/include/fast/backends/gfx_rendering_api.h
 +++ b/include/fast/backends/gfx_rendering_api.h
 @@ -5,6 +5,7 @@
@@ -94,20 +118,31 @@ index dabc9ce..8bcda00 100644
  #include "imconfig.h"
  
  namespace Fast {
-@@ -118,6 +119,29 @@ class GfxRenderingAPI {
+@@ -118,6 +119,40 @@ class GfxRenderingAPI {
          }
      }
  
 +    // Texture upload pool, for a port that wants no allocation in a frame's uploads: TexturePoolFill allocates one
 +    // texture toward the per-size targets (call it between frames, with time to spare) and returns false when none
 +    // is needed. The targets grow by themselves to the most textures of a size allocated in one frame; a port can
-+    // save them (TexPoolTargets) and set them in the next session (TexPoolSetTarget). Counters for a perf log.
++    // save them (TexPoolTargets) and set them in the next session (TexPoolSetTarget). mTexStats: counters for a perf
++    // log (uploads, their texels and time, textures allocated in a frame / ahead, pre-warm draws).
 +    virtual bool TexturePoolFill() {
 +        return false;
 +    }
 +    // build a program ahead (Interpreter::Prewarm), as CreateAndLoadNewShader; nullptr if it does not build
 +    virtual ShaderProgram* PrewarmShader(uint64_t shader_id0, uint64_t shader_id1) {
 +        return CreateAndLoadNewShader(shader_id0, shader_id1);
++    }
++    // draw-state pre-warming: the (program ids, state) combinations drawn so far, in first-use order; queue ones
++    // from a file; replay the next queued one that was not drawn yet, without drawing anything (false: none left)
++    virtual void DrawStatesSeen(std::vector<std::array<uint64_t, 3>>& out) {
++        out.clear();
++    }
++    virtual void PrewarmDrawAdd(uint64_t id0, uint64_t id1, uint32_t state) {
++    }
++    virtual bool PrewarmDrawNext() {
++        return false;
 +    }
 +    // the end of a pre-warm (Interpreter::Prewarm): send its work to the GPU
 +    virtual void PrewarmSubmit() {
@@ -118,27 +153,28 @@ index dabc9ce..8bcda00 100644
 +        out.clear();
 +    }
 +    struct TexStats {
-+        uint64_t uploads = 0, texels = 0, us = 0, allocated = 0, pooled = 0;
++        uint64_t uploads = 0, texels = 0, us = 0, allocated = 0, pooled = 0, prewarmDraws = 0;
 +    } mTexStats;
 +
    protected:
      std::vector<uint16_t> mAsyncColor, mAsyncDepth;
      int8_t mCurrentDepthTest = 0;
 diff --git a/include/fast/interpreter.h b/include/fast/interpreter.h
-index 00a291b..b7d379b 100644
+index 00a291b..4ee9e49 100644
 --- a/include/fast/interpreter.h
 +++ b/include/fast/interpreter.h
-@@ -437,8 +437,20 @@ class Interpreter {
+@@ -437,8 +437,23 @@ class Interpreter {
      // grid also answers ReadbackGridDepth for any native pixel of that frame.
      // new shader programs built (compile + link) and the time spent, in microseconds (a port's perf log)
      struct ShaderStats {
 -        uint64_t built = 0, us = 0;
 +        uint64_t built = 0, us = 0, prewarmed = 0, prewarmUs = 0, prewarmFailed = 0;
      } mShaderStats;
-+    // Pre-warming, for a port with time to spare between frames: the shader programs a session built and the
-+    // texture-pool targets (GfxRenderingAPI::TexturePoolFill) are saved to a file (GfxCacheSave) and loaded in the
-+    // next session (GfxCacheLoad); Prewarm builds the programs (in the order first used) and fills the pool, so a
-+    // scene's first frame finds them. Nothing drawn changes. Load ignores a missing, foreign or damaged file.
++    // Pre-warming, for a port with time to spare between frames: the shader programs a session built, the draw
++    // states it drew with (GfxRenderingAPI::PrewarmDrawNext) and the texture-pool targets (TexturePoolFill) are saved
++    // to a file (GfxCacheSave) and loaded in the next session (GfxCacheLoad); Prewarm builds the programs (in the
++    // order first used), replays the draw states and fills the pool, so a scene's first frame finds them. Nothing
++    // drawn changes. Load ignores a missing, foreign or damaged file.
 +    bool GfxCacheLoad(const std::string& path);
 +    bool GfxCacheLoadText(const std::string& text); // the same from memory (e.g. a port's built-in list); adds
 +    bool GfxCacheSave(const std::string& path); // only when there is something new; false on a write error
@@ -146,15 +182,17 @@ index 00a291b..b7d379b 100644
 +    std::vector<std::pair<uint64_t, uint64_t>> mShadersSeen; // in the order first built or loaded
 +    std::set<std::pair<uint64_t, uint64_t>> mShadersSeenSet;
 +    size_t mPrewarmNext = 0;
++    std::vector<std::array<uint64_t, 3>> mDrawsLoaded; // draw states from the file (GfxRenderingAPI::PrewarmDrawAdd)
++    std::set<std::array<uint64_t, 3>> mDrawsLoadedSet;
 +    std::string mGfxCacheSaved;
      bool mReadbackAsync = false;
      void FinishReadbacks();
      // read the whole native depth grid at the end of the next Run() (as if every pixel were requested)
 diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
-index 0bb4bc6..7fd8bac 100644
+index 0bb4bc6..5172b3a 100644
 --- a/src/fast/backends/gfx_opengl.cpp
 +++ b/src/fast/backends/gfx_opengl.cpp
-@@ -9,7 +9,11 @@
+@@ -9,7 +9,12 @@
  #include <string.h>
  #endif
  
@@ -162,11 +200,12 @@ index 0bb4bc6..7fd8bac 100644
 +#include <cstdlib>
 +#include <cstring>
  #include <map>
++#include <set>
 +#include <algorithm>
  #include <unordered_map>
  
  #ifndef _LANGUAGE_C
-@@ -491,6 +495,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+@@ -491,6 +496,10 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
      glShaderSource(vertex_shader, 1, &sources[0], &lengths[0]);
      glCompileShader(vertex_shader);
      glGetShaderiv(vertex_shader, GL_COMPILE_STATUS, &success);
@@ -177,7 +216,7 @@ index 0bb4bc6..7fd8bac 100644
      if (!success) {
          GLint max_length = 0;
          glGetShaderiv(vertex_shader, GL_INFO_LOG_LENGTH, &max_length);
-@@ -511,6 +519,11 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+@@ -511,6 +520,11 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
      glShaderSource(fragment_shader, 1, &sources[1], &lengths[1]);
      glCompileShader(fragment_shader);
      glGetShaderiv(fragment_shader, GL_COMPILE_STATUS, &success);
@@ -189,7 +228,7 @@ index 0bb4bc6..7fd8bac 100644
      if (!success) {
          GLint max_length = 0;
          glGetShaderiv(fragment_shader, GL_INFO_LOG_LENGTH, &max_length);
-@@ -531,6 +544,15 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+@@ -531,6 +545,15 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
      glAttachShader(shader_program, vertex_shader);
      glAttachShader(shader_program, fragment_shader);
      glLinkProgram(shader_program);
@@ -205,7 +244,16 @@ index 0bb4bc6..7fd8bac 100644
  
      size_t cnt = 0;
  
-@@ -645,6 +667,13 @@ GLuint GfxRenderingAPIOGL::NewTexture() {
+@@ -579,6 +602,8 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+     }
+ 
+     prg->openglProgramId = shader_program;
++    prg->id0 = shader_id0;
++    prg->id1 = shader_id1;
+     prg->numInputs = cc_features.numInputs;
+     prg->usedTextures[0] = cc_features.usedTextures[0];
+     prg->usedTextures[1] = cc_features.usedTextures[1];
+@@ -645,6 +670,13 @@ GLuint GfxRenderingAPIOGL::NewTexture() {
  }
  
  void GfxRenderingAPIOGL::DeleteTexture(uint32_t texID) {
@@ -219,7 +267,7 @@ index 0bb4bc6..7fd8bac 100644
      glDeleteTextures(1, &texID);
  }
  
-@@ -653,21 +682,210 @@ void GfxRenderingAPIOGL::SelectTexture(int tile, GLuint texture_id) {
+@@ -653,21 +685,357 @@ void GfxRenderingAPIOGL::SelectTexture(int tile, GLuint texture_id) {
          mLastActiveTexture = tile;
          glActiveTexture(GL_TEXTURE0 + tile);
      }
@@ -329,6 +377,153 @@ index 0bb4bc6..7fd8bac 100644
 +    return prg;
 +}
 +
++// Draw-state pre-warming: a draw's pipeline (the program with the depth, blend and target state: on D3D12 a pipeline
++// state object, on Metal a render pipeline) is built by the driver at the first draw that uses it, 1-5 ms each on
++// NVIDIA over D3D12. The draws' state combinations are recorded (DrawState); PrewarmDrawNext replays one with a
++// degenerate triangle (no fragments) into the window or a small framebuffer of the same formats, then restores the
++// GL state exactly.
++uint32_t GfxRenderingAPIOGL::DrawState() const {
++    uint32_t st = (mCurrentDepthTest ? 1u : 0u) | (mCurrentDepthMask ? 2u : 0u) | (mCurrentZmodeDecal ? 4u : 0u) |
++                  (mLastBlendEnabled == 1 ? 8u : 0u);
++    if (mCurrentFrameBuffer == 0) {
++        st |= 0x100; // the window
++    } else if (mCurrentFrameBuffer < mFrameBuffers.size()) {
++        const FramebufferOGL& fb = mFrameBuffers[mCurrentFrameBuffer];
++        st |= (fb.has_depth_buffer ? 0x200u : 0u) | (std::min<uint32_t>(fb.msaa_level, 255) << 16);
++    }
++    return st;
++}
++
++void GfxRenderingAPIOGL::PrewarmDrawAdd(uint64_t id0, uint64_t id1, uint32_t state) {
++    mDrawQueue.push_back({ id0, id1, state });
++}
++
++void GfxRenderingAPIOGL::DrawStatesSeen(std::vector<std::array<uint64_t, 3>>& out) {
++    out = mDrawSeen;
++}
++
++bool GfxRenderingAPIOGL::PrewarmDrawNext() {
++    while (mDrawQueueNext < mDrawQueue.size()) {
++        const auto k = mDrawQueue[mDrawQueueNext++];
++        if (mDrawSeenSet.count(k) != 0) {
++            continue; // already drawn this session
++        }
++        const uint32_t st = (uint32_t)k[2];
++        const uint32_t msaa = std::max<uint32_t>(1, std::min<uint32_t>(st >> 16 & 0xFF, (uint32_t)mMaxMsaaLevel));
++        if ((st >> 16 & 0xFF) > 1 && msaa <= 1) {
++            continue; // MSAA this context lacks
++        }
++        ShaderProgram* const savedPrg = mLastLoadedShader;
++        ShaderProgram* const savedCur = mCurrentShaderProgram;
++        ShaderProgram* prg = LookupShader(k[0], k[1]);
++        if (prg == nullptr) {
++            prg = PrewarmShader(k[0], k[1]);
++            if (prg == nullptr) {
++                continue;
++            }
++        }
++        // the GL state the draw changes, as it is (the trackers can lag it: DrawTriangles sets the depth function
++        // only when the test or mask changes)
++        GLint drawFb = 0, readFb = 0, depthFunc = GL_LEQUAL;
++        GLboolean depthMask = GL_TRUE;
++        GLfloat offFactor = 0, offUnits = 0;
++        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFb);
++        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFb);
++        glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
++        glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
++        glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &offFactor);
++        glGetFloatv(GL_POLYGON_OFFSET_UNITS, &offUnits);
++        const GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST), offFill = glIsEnabled(GL_POLYGON_OFFSET_FILL),
++                        blend = glIsEnabled(GL_BLEND);
++        const int8_t cT = mCurrentDepthTest, cM = mCurrentDepthMask, cZ = mCurrentZmodeDecal, lT = mLastDepthTest,
++                     lM = mLastDepthMask, lZ = mLastZmodeDecal, lB = mLastBlendEnabled;
++        if (st & 0x100) {
++            glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        } else {
++            glBindFramebuffer(GL_FRAMEBUFFER, PrewarmTarget((st & 0x200) != 0, msaa));
++        }
++        mPrewarming = true;
++        mCurrentDepthTest = (st & 1) != 0;
++        mCurrentDepthMask = (st & 2) != 0;
++        mCurrentZmodeDecal = (st & 4) != 0;
++        mLastDepthTest = mLastDepthMask = mLastZmodeDecal = -1; // DrawTriangles applies all of it
++        SetUseAlpha((st & 8) != 0);
++        UnloadShader(mLastLoadedShader);
++        LoadShader(prg);
++        std::vector<float> tri((size_t)prg->numFloats * 3, 0.0f);
++        for (int v = 0; v < 3; v++) {
++            tri[(size_t)v * prg->numFloats + 3] = 1.0f; // w: every vertex at the same point, no fragments
++        }
++        DrawTriangles(tri.data(), tri.size(), 1);
++        mPrewarming = false;
++        mDrawSeenSet.insert(k);
++        mDrawSeen.push_back(k);
++        // restore
++        UnloadShader(prg);
++        if (savedPrg != nullptr) {
++            LoadShader(savedPrg);
++        }
++        mCurrentShaderProgram = savedCur;
++        (depthTest ? glEnable : glDisable)(GL_DEPTH_TEST);
++        glDepthMask(depthMask);
++        glDepthFunc((GLenum)depthFunc);
++        (offFill ? glEnable : glDisable)(GL_POLYGON_OFFSET_FILL);
++        glPolygonOffset(offFactor, offUnits);
++        (blend ? glEnable : glDisable)(GL_BLEND);
++        mCurrentDepthTest = cT;
++        mCurrentDepthMask = cM;
++        mCurrentZmodeDecal = cZ;
++        mLastDepthTest = lT;
++        mLastDepthMask = lM;
++        mLastZmodeDecal = lZ;
++        mLastBlendEnabled = lB;
++        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)drawFb);
++        glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)readFb);
++        mTexStats.prewarmDraws++;
++        return true;
++    }
++    return false;
++}
++
++GLuint GfxRenderingAPIOGL::PrewarmTarget(bool depth, uint32_t msaa) {
++    const uint32_t key = (depth ? 0x100u : 0u) | msaa;
++    auto it = mPrewarmTargets.find(key);
++    if (it != mPrewarmTargets.end()) {
++        return it->second;
++    }
++    // the formats of CreateFramebuffer / UpdateFramebufferParameters: RGB8 colour, DEPTH24_STENCIL8
++    GLuint fbo = 0, color = 0, ds = 0;
++    glGenFramebuffers(1, &fbo);
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    if (msaa <= 1) {
++        GLint prev = 0;
++        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
++        glGenTextures(1, &color);
++        glBindTexture(GL_TEXTURE_2D, color);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 4, 4, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
++        glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
++    } else {
++        glGenRenderbuffers(1, &color);
++        glBindRenderbuffer(GL_RENDERBUFFER, color);
++        glRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa, GL_RGB8, 4, 4);
++        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
++    }
++    if (depth) {
++        glGenRenderbuffers(1, &ds);
++        glBindRenderbuffer(GL_RENDERBUFFER, ds);
++        if (msaa <= 1) {
++            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 4, 4);
++        } else {
++            glRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa, GL_DEPTH24_STENCIL8, 4, 4);
++        }
++        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, ds);
++    }
++    glBindRenderbuffer(GL_RENDERBUFFER, 0);
++    mPrewarmTargets[key] = fbo;
++    return fbo;
++}
++
 +void GfxRenderingAPIOGL::PrewarmSubmit() {
 +    glFlush(); // the pre-warm's work goes to the GPU now, not with the next frame's
 +}
@@ -436,7 +631,7 @@ index 0bb4bc6..7fd8bac 100644
  }
  
  #ifdef USE_OPENGLES
-@@ -701,9 +919,13 @@ void GfxRenderingAPIOGL::SetSamplerParameters(int tile, bool linear_filter, uint
+@@ -701,9 +1069,13 @@ void GfxRenderingAPIOGL::SetSamplerParameters(int tile, bool linear_filter, uint
      const GLint filter = linear_filter && mCurrentFilterMode == FILTER_LINEAR ? GL_LINEAR : GL_NEAREST;
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
@@ -451,7 +646,21 @@ index 0bb4bc6..7fd8bac 100644
  }
  
  void GfxRenderingAPIOGL::SetDepthTestAndMask(bool depth_test, bool z_upd) {
-@@ -845,12 +1067,17 @@ void GfxRenderingAPIOGL::Init() {
+@@ -794,6 +1166,13 @@ void GfxRenderingAPIOGL::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size
+ 
+     SetPerDrawUniforms();
+ 
++    if (!mPrewarming && mCurrentShaderProgram != nullptr) {
++        const std::array<uint64_t, 3> key = { mCurrentShaderProgram->id0, mCurrentShaderProgram->id1, DrawState() };
++        if (mDrawSeenSet.insert(key).second) {
++            mDrawSeen.push_back(key);
++        }
++    }
++
+     // printf("flushing %d tris\n", buf_vbo_num_tris);
+     glBufferData(GL_ARRAY_BUFFER, sizeof(float) * buf_vbo_len, buf_vbo, GL_STREAM_DRAW);
+     glDrawArrays(GL_TRIANGLES, 0, 3 * buf_vbo_num_tris);
+@@ -845,12 +1224,17 @@ void GfxRenderingAPIOGL::Init() {
  #endif
  
      sOGLResourceManager = mResourceManager;
@@ -470,10 +679,10 @@ index 0bb4bc6..7fd8bac 100644
  }
  
 diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
-index 0abda58..28018da 100644
+index 0abda58..558957a 100644
 --- a/src/fast/interpreter.cpp
 +++ b/src/fast/interpreter.cpp
-@@ -158,10 +158,166 @@ ShaderProgram* Interpreter::LookupOrCreateShaderProgram(uint64_t id0, uint64_t i
+@@ -158,10 +158,188 @@ ShaderProgram* Interpreter::LookupOrCreateShaderProgram(uint64_t id0, uint64_t i
          mShaderStats.us += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
                                 std::chrono::steady_clock::now() - t0).count();
          mRenderingState.mShaderProgram = prg;
@@ -530,6 +739,7 @@ index 0abda58..28018da 100644
 +    }
 +    std::vector<std::pair<uint64_t, uint64_t>> shaders;
 +    std::vector<std::array<uint32_t, 3>> textures;
++    std::vector<std::array<uint64_t, 3>> draws;
 +    size_t at = strlen(kGfxCacheHeader);
 +    while (at < endAt) {
 +        const size_t eol = text.find('\n', at);
@@ -543,13 +753,15 @@ index 0abda58..28018da 100644
 +        used = 0;
 +        if (sscanf(line.c_str(), "shader %llx %llx%n", &a, &b, &used) == 2 && (size_t)used == line.size()) {
 +            shaders.push_back({ a, b });
++        } else if (sscanf(line.c_str(), "draw %llx %llx %x%n", &a, &b, &c, &used) == 3 && (size_t)used == line.size()) {
++            draws.push_back({ a, b, c });
 +        } else if (sscanf(line.c_str(), "texture %u %u %u%n", &w, &h, &c, &used) == 3 && (size_t)used == line.size() &&
 +                   w > 0 && h > 0 && w <= 4096 && h <= 4096) {
 +            textures.push_back({ w, h, c });
 +        } else {
 +            return false;
 +        }
-+        if (shaders.size() + textures.size() > kGfxCacheMaxEntries) {
++        if (shaders.size() + textures.size() + draws.size() > kGfxCacheMaxEntries) {
 +            return false;
 +        }
 +    }
@@ -561,6 +773,12 @@ index 0abda58..28018da 100644
 +    for (const auto& t : textures) {
 +        mRapi->TexPoolSetTarget(t[0], t[1], t[2]);
 +    }
++    for (const auto& d : draws) {
++        if (mDrawsLoadedSet.insert(d).second) {
++            mDrawsLoaded.push_back(d);
++            mRapi->PrewarmDrawAdd(d[0], d[1], (uint32_t)d[2]);
++        }
++    }
 +    return true;
 +}
 +
@@ -570,6 +788,19 @@ index 0abda58..28018da 100644
 +    for (const auto& id : mShadersSeen) {
 +        snprintf(line, sizeof(line), "shader %llx %llx\n", (unsigned long long)id.first,
 +                 (unsigned long long)id.second);
++        text += line;
++    }
++    std::vector<std::array<uint64_t, 3>> draws = mDrawsLoaded, seen;
++    std::set<std::array<uint64_t, 3>> drawSet = mDrawsLoadedSet;
++    mRapi->DrawStatesSeen(seen);
++    for (const auto& d : seen) {
++        if (drawSet.insert(d).second) {
++            draws.push_back(d);
++        }
++    }
++    for (const auto& d : draws) {
++        snprintf(line, sizeof(line), "draw %llx %llx %x\n", (unsigned long long)d[0], (unsigned long long)d[1],
++                 (unsigned)d[2]);
 +        text += line;
 +    }
 +    std::vector<std::array<uint32_t, 3>> textures;
@@ -626,7 +857,7 @@ index 0abda58..28018da 100644
 +                mShaderStats.prewarmUs += (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
 +                                              std::chrono::steady_clock::now() - s0).count();
 +            }
-+        } else if (!mRapi->TexturePoolFill()) {
++        } else if (!mRapi->PrewarmDrawNext() && !mRapi->TexturePoolFill()) {
 +            break;
 +        }
 +        did = true;

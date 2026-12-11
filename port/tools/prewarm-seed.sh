@@ -29,12 +29,12 @@ for sf in title_idle:2400 match_race_full:38700 race_crystal_lake:9900 time_atta
 done
 [ -s "$REC" ] || { echo "prewarm-seed: nothing recorded"; exit 1; }
 {
-    echo "/* plan 36: the built-in pre-warm list (LUS Interpreter::GfxCacheLoadText): the shader programs and texture-pool sizes"
-    echo " * of the scripted sessions, so a first session (no 1080-gfx.cache yet) pre-warms too. Written by"
+    echo "/* plan 36: the built-in pre-warm list (LUS Interpreter::GfxCacheLoadText): the shader programs, draw states and"
+    echo " * texture-pool sizes of the scripted sessions, so a first session (no 1080-gfx.cache yet) pre-warms too. Written by"
     echo " * port/tools/prewarm-seed.sh; regenerate it when the shader ids change (a LUS combiner change). */"
     echo "#pragma once"
     echo "static const char kPrewarmSeed[] ="
     sed 's/^\(.*\)$/    "\1\\n"/' "$REC"
     echo "    ;"
 } >"$OUT"
-echo "prewarm-seed: $(grep -c '^shader' "$REC") shader programs, $(grep -c '^texture' "$REC") texture sizes -> $OUT"
+echo "prewarm-seed: $(grep -c '^shader' "$REC") shader programs, $(grep -c '^draw' "$REC") draw states, $(grep -c '^texture' "$REC") texture sizes -> $OUT"

@@ -116,7 +116,7 @@ struct PerfAcc {
     uint32_t steps = 0, presented = 0, depthNowN = 0, rbColor = 0, rbDepth = 0, iters = 0, spikes = 0, catchUp = 0;
     uint32_t shaders = 0, skipped = 0;
     double tex = 0, prewarm = 0;
-    uint32_t texUploads = 0, texAllocated = 0, prewarmShaders = 0, texPooled = 0;
+    uint32_t texUploads = 0, texAllocated = 0, prewarmShaders = 0, texPooled = 0, prewarmDraws = 0;
 };
 struct Perf {
     bool on = false;
@@ -280,6 +280,7 @@ void perf_take_readbacks(PerfAcc& a) {
     a.texAllocated += (uint32_t)(r.texAllocated - sPerf.rb0.texAllocated);
     a.prewarmShaders += (uint32_t)(r.prewarmShaders - sPerf.rb0.prewarmShaders);
     a.texPooled += (uint32_t)(r.texPooled - sPerf.rb0.texPooled);
+    a.prewarmDraws += (uint32_t)(r.prewarmDraws - sPerf.rb0.prewarmDraws);
     sPerf.rb0 = r;
 }
 
@@ -300,6 +301,7 @@ void perf_add(PerfAcc& d, const PerfAcc& a) {
     d.prewarm += a.prewarm;
     d.prewarmShaders += a.prewarmShaders;
     d.texPooled += a.texPooled;
+    d.prewarmDraws += a.prewarmDraws;
     d.skipped += a.skipped;
     d.simMax = std::max(d.simMax, a.simMax);
     d.renderMax = std::max(d.renderMax, a.renderMax);
@@ -386,13 +388,13 @@ void perf_iteration_end(double t) {
                      "perf: %.0f s step %u flow %u,%u,%u: %.1f steps/s, %.1f frames/s (%u not shown), %u iterations (%u caught up, %u > 50 ms, "
                      "max %.1f, busy max %.1f) | sim %.1f / %.1f | queue %.2f | depth-now %u = %.1f ms | render %.1f / %.1f | "
                      "read-backs %u colour + %u depth = %.1f ms | shaders %u = %.1f ms | textures %u (%u allocated) = %.1f ms | "
-                     "pre-warm %u shaders + %u textures = %.1f ms | present %.1f / %.1f | wait %.1f ms/s | events %.1f ms/s | "
+                     "pre-warm %u shaders + %u draws + %u textures = %.1f ms | present %.1f / %.1f | wait %.1f ms/s | events %.1f ms/s | "
                      "audio %s ring %u ms, output %d ms, dry max %.0f ms, write max %.0f ms, underruns +%u, trimmed +%u ms, "
                      "game overruns +%u\n",
                      t - p.startT, p.step, p.flow >> 16 & 0xFF, p.flow >> 8 & 0xFF, p.flow & 0xFF, S.steps / secs, S.presented / secs, S.skipped, S.iters,
                      S.catchUp, S.spikes, S.iterMax, S.busyMax, S.sim / n, S.simMax, S.queue / n, S.depthNowN, S.depthNow,
                      S.render / n, S.renderMax, S.rbColor, S.rbDepth, S.rb, S.shaders, S.shader, S.texUploads, S.texAllocated, S.tex,
-                     S.prewarmShaders, S.texPooled, S.prewarm, S.present / std::max(1u, S.presented), S.presentMax,
+                     S.prewarmShaders, S.prewarmDraws, S.texPooled, S.prewarm, S.present / std::max(1u, S.presented), S.presentMax,
                      S.idle / secs, S.events / secs, au.output, au.ringMs, au.queuedMs, au.dryMaxMs, au.putMaxMs,
                      au.underruns - p.underruns0, au.trimmedMs - p.trimmed0, au.overruns - p.overruns0);
         p.underruns0 = au.underruns;

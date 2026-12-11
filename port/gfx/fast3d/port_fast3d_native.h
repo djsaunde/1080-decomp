@@ -87,6 +87,7 @@ struct PortFast3dReadbacks {
     /* plan 36: programs built ahead (port_fast3d_prewarm); texture uploads, the textures they allocated and the
      * ones allocated ahead into the upload pool (GfxRenderingAPI::mTexStats) */
     uint64_t prewarmShaders = 0, prewarmUs = 0, texUploads = 0, texUs = 0, texAllocated = 0, texPooled = 0;
+    uint64_t prewarmDraws = 0; /* draw states replayed ahead (GfxRenderingAPI::PrewarmDrawNext) */
 };
 PortFast3dReadbacks port_fast3d_readbacks();
 /* plan 36: pre-warming. The cache file (read at the first port_fast3d_prewarm; "" = none); work up to `seconds`

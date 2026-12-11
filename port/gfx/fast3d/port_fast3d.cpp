@@ -1375,6 +1375,7 @@ PortFast3dReadbacks port_fast3d_readbacks() {
         r.texUs = t.us;
         r.texAllocated = t.allocated;
         r.texPooled = t.pooled;
+        r.prewarmDraws = t.prewarmDraws;
     }
     return r;
 }
