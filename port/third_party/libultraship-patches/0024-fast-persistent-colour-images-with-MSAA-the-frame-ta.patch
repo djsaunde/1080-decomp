@@ -1,0 +1,313 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: djsaunde <djsaunde@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 15:31:16 -0500
+Subject: [PATCH 24/24] fast: persistent colour images with MSAA; the frame
+ target's offsets where the view's size is not Fast3D's
+
+Persistent colour images (patch 17) were skipped with MSAA because a multisampled frame cannot be a blit's
+destination, so a pixel a frame leaves undrawn (the F3DEX near clip in front of the camera) showed black.
+- CopyFramebuffer into a multisampled framebuffer from a single-sampled one draws instead of blitting: a
+  full-screen triangle whose fragment fetches the source pixel a GL_NEAREST blit would take (the destination pixel's
+  centre mapped onto the source rectangle, mirrored when reversed), the same colour in every sample.
+- A copy from a multisampled source resolves it first whenever the rectangles are not identical (a resolve takes
+  identical ones), not only when both sizes differ.
+- PersistentColorStore resolves a multisampled frame whole into a framebuffer of the game framebuffer's size and
+  row order, then stores the frame's region from it. PersistentColorRegion takes the window's offsets for MSAA at
+  the view's size (a window-sized framebuffer drawn as the window). PersistentColorSelect no longer skips MSAA.
+
+The window-sized MSAA framebuffer (and the window offsets added to viewports, scissors, depth read-back
+coordinates, CopyFrameBuffer's and the read-backs' source area) is used exactly when StartFrame makes one:
+MSAA and ViewportMatchesRendererResolution(). The tests compared the render size with the view instead, which on
+__APPLE__ (and OpenGL ES / FAST_FORCE_FB), where ViewportMatchesRendererResolution() is always false and the game
+framebuffer is of the render size, added the window's offsets into a framebuffer of the render size. Other
+platforms: the same condition as before.
+
+MSAA off: no change (the new paths need a multisampled framebuffer).
+---
+ include/fast/backends/gfx_opengl.h |  10 +++
+ include/fast/interpreter.h         |   1 +
+ src/fast/backends/gfx_opengl.cpp   | 123 ++++++++++++++++++++++++++++-
+ src/fast/interpreter.cpp           |  40 ++++++----
+ 4 files changed, 158 insertions(+), 16 deletions(-)
+
+diff --git a/include/fast/backends/gfx_opengl.h b/include/fast/backends/gfx_opengl.h
+index b3f9d80..7179dd8 100644
+--- a/include/fast/backends/gfx_opengl.h
++++ b/include/fast/backends/gfx_opengl.h
+@@ -241,6 +241,16 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+         std::vector<int32_t> map;
+         bool broken = false, warned = false;
+     } mDepthGrid;
++    // CopyFramebuffer into a multisampled framebuffer (a blit cannot write one): a draw that fetches the source pixel
++    // a nearest blit would take, the same in every sample
++    bool CopyDrawInit();
++    void CopyFramebufferDraw(const FramebufferOGL& dst, const FramebufferOGL& src, int srcX0, int srcY0, int srcX1,
++                             int srcY1, int dstX0, int dstY0, int dstX1, int dstY1);
++    struct CopyDraw {
++        GLuint prog = 0, vao = 0;
++        GLint locSrc = -1, locSrc0 = -1, locSrc1 = -1, locDst0 = -1, locDst1 = -1;
++        bool broken = false;
++    } mCopyDraw;
+ };
+ 
+ } // namespace Fast
+diff --git a/include/fast/interpreter.h b/include/fast/interpreter.h
+index 4ee9e49..28b5c37 100644
+--- a/include/fast/interpreter.h
++++ b/include/fast/interpreter.h
+@@ -539,6 +539,7 @@ class Interpreter {
+     bool mPersistentColor = false;
+     const void* mPersistentColorCur = nullptr; // the frame's colour image while Run() draws into it
+     std::unordered_map<uintptr_t, PersistentColorImage> mPersistentColorImages;
++    int mPersistentColorResolveFb = -1; // MSAA: the frame resolved, the source of a store
+     // Widescreen (gfx_set_widescreen): the game view is wider than the native 4:3 and the native picture is centred in
+     // it at the view's height (AdjXForAspectRatio). Partial viewports and scissors, the depth read-back coordinates
+     // and the persistent colour images follow that mapping instead of stretching the native width over the view.
+diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
+index 5172b3a..523f514 100644
+--- a/src/fast/backends/gfx_opengl.cpp
++++ b/src/fast/backends/gfx_opengl.cpp
+@@ -1432,6 +1432,12 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+         std::swap(srcY0, srcY1);
+     }
+ 
++    // A multisampled destination is not a blit's: draw the source into it
++    if (dst.msaa_level > 1 && src.msaa_level <= 1 && fb_dst_id != 0 && fb_src_id != 0) {
++        CopyFramebufferDraw(dst, src, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1);
++        return;
++    }
++
+     // Disabled for blit
+     if (mLastScissorEnabled != 0) {
+         mLastScissorEnabled = 0;
+@@ -1439,8 +1445,11 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+     }
+ 
+     // For msaa enabled buffers we can't perform a scaled blit to a simple sample buffer
+-    // First do an unscaled blit to a msaa resolved buffer
+-    if (src.height != dst.height && src.width != dst.width && src.msaa_level > 1) {
++    // First do an unscaled blit to a msaa resolved buffer (a resolve takes identical rectangles: any other copy from a
++    // multisampled source, not only one that changes both sizes)
++    if (src.msaa_level > 1 &&
++        (src.height != dst.height || src.width != dst.width || srcX0 != dstX0 || srcY0 != dstY0 || srcX1 != dstX1 ||
++         srcY1 != dstY1)) {
+         // Start with the main buffer (0) as the msaa resolved buffer
+         int fb_resolve_id = 0;
+         FramebufferOGL fb_resolve = mFrameBuffers[fb_resolve_id];
+@@ -1483,6 +1492,116 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+     }
+ }
+ 
++static GLuint GridCompile(GLenum type, const char* src);
++
++bool GfxRenderingAPIOGL::CopyDrawInit() {
++    CopyDraw& c = mCopyDraw;
++    if (c.prog != 0 || c.broken) {
++        return !c.broken;
++    }
++#if defined(USE_OPENGLES)
++    const char* head = "#version 300 es\nprecision highp float;\nprecision highp int;\n";
++#elif defined(__APPLE__)
++    const char* head = "#version 410 core\n";
++#else
++    const char* head = "#version 130\n";
++#endif
++    const std::string vs = std::string(head) +
++                           "void main() {\n"
++                           "    gl_Position = vec4(float((gl_VertexID & 1) * 4 - 1), float((gl_VertexID & 2) * 2 - 1), "
++                           "0.0, 1.0);\n"
++                           "}\n";
++    // glBlitFramebuffer's GL_NEAREST mapping: the destination pixel's centre, mapped from the destination rectangle
++    // onto the source rectangle (both in GL rows; a reversed one mirrors), takes the source pixel it falls in
++    const std::string fs = std::string(head) +
++                           "uniform highp sampler2D uSrc;\n"
++                           "uniform ivec2 uSrc0, uSrc1, uDst0, uDst1;\n"
++                           "out vec4 oColor;\n"
++                           "void main() {\n"
++                           "    vec2 t = (gl_FragCoord.xy - vec2(uDst0)) / vec2(uDst1 - uDst0);\n"
++                           "    vec2 s = vec2(uSrc0) + t * vec2(uSrc1 - uSrc0);\n"
++                           "    ivec2 p = clamp(ivec2(floor(s)), ivec2(0), textureSize(uSrc, 0) - 1);\n"
++                           "    oColor = vec4(texelFetch(uSrc, p, 0).rgb, 1.0);\n"
++                           "}\n";
++    GLuint v = GridCompile(GL_VERTEX_SHADER, vs.c_str()), f = GridCompile(GL_FRAGMENT_SHADER, fs.c_str());
++    c.prog = glCreateProgram();
++    glAttachShader(c.prog, v);
++    glAttachShader(c.prog, f);
++    glLinkProgram(c.prog);
++    glDeleteShader(v);
++    glDeleteShader(f);
++    GLint ok = 0;
++    glGetProgramiv(c.prog, GL_LINK_STATUS, &ok);
++    if (!ok) {
++        fprintf(stderr, "fast: framebuffer copy program failed to link: no copy into a multisampled framebuffer\n");
++        c.broken = true;
++        return false;
++    }
++    c.locSrc = glGetUniformLocation(c.prog, "uSrc");
++    c.locSrc0 = glGetUniformLocation(c.prog, "uSrc0");
++    c.locSrc1 = glGetUniformLocation(c.prog, "uSrc1");
++    c.locDst0 = glGetUniformLocation(c.prog, "uDst0");
++    c.locDst1 = glGetUniformLocation(c.prog, "uDst1");
++    glGenVertexArrays(1, &c.vao);
++    return true;
++}
++
++void GfxRenderingAPIOGL::CopyFramebufferDraw(const FramebufferOGL& dst, const FramebufferOGL& src, int srcX0,
++                                             int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1,
++                                             int dstY1) {
++    if (!CopyDrawInit() || dstX0 == dstX1 || dstY0 == dstY1) {
++        return;
++    }
++    // the state this changes, restored below (the backend caches some of it)
++    GLint prevActive = 0, prevTex0 = 0, prevProg = 0, prevVao = 0, prevVp[4], prevSc[4];
++    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
++    glActiveTexture(GL_TEXTURE0);
++    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex0);
++    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
++    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
++    glGetIntegerv(GL_VIEWPORT, prevVp);
++    glGetIntegerv(GL_SCISSOR_BOX, prevSc);
++    const GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST), blend = glIsEnabled(GL_BLEND),
++                    cull = glIsEnabled(GL_CULL_FACE), scissor = glIsEnabled(GL_SCISSOR_TEST);
++    GLboolean colorMask[4], depthMask;
++    glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
++    glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
++
++    glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
++    glViewport(0, 0, (GLsizei)dst.width, (GLsizei)dst.height);
++    glEnable(GL_SCISSOR_TEST);
++    glScissor(std::min(dstX0, dstX1), std::min(dstY0, dstY1), std::abs(dstX1 - dstX0), std::abs(dstY1 - dstY0));
++    glDisable(GL_DEPTH_TEST);
++    glDepthMask(GL_FALSE);
++    glDisable(GL_BLEND);
++    glDisable(GL_CULL_FACE);
++    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++    glUseProgram(mCopyDraw.prog);
++    glBindTexture(GL_TEXTURE_2D, src.clrbuf);
++    glUniform1i(mCopyDraw.locSrc, 0);
++    glUniform2i(mCopyDraw.locSrc0, srcX0, srcY0);
++    glUniform2i(mCopyDraw.locSrc1, srcX1, srcY1);
++    glUniform2i(mCopyDraw.locDst0, dstX0, dstY0);
++    glUniform2i(mCopyDraw.locDst1, dstX1, dstY1);
++    glBindVertexArray(mCopyDraw.vao);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++
++    // restore
++    glBindVertexArray((GLuint)prevVao);
++    glUseProgram((GLuint)prevProg);
++    glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex0);
++    glActiveTexture((GLenum)prevActive);
++    glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
++    glScissor(prevSc[0], prevSc[1], prevSc[2], prevSc[3]);
++    glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
++    glDepthMask(depthMask);
++    (depthTest ? glEnable : glDisable)(GL_DEPTH_TEST);
++    (blend ? glEnable : glDisable)(GL_BLEND);
++    (cull ? glEnable : glDisable)(GL_CULL_FACE);
++    (scissor ? glEnable : glDisable)(GL_SCISSOR_TEST);
++    glBindFramebuffer(GL_FRAMEBUFFER, mFrameBuffers[mCurrentFrameBuffer].fbo);
++}
++
+ void GfxRenderingAPIOGL::Rgba8ToRgba5551(const uint8_t* rgba8, uint32_t width, uint32_t height,
+                                          uint16_t* rgba16_buf) const {
+     // The RDP's magic-square dither matrix (G_CD_MAGICSQ), indexed [y & 3][x & 3]
+diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
+index 11a8b65..d1361d4 100644
+--- a/src/fast/interpreter.cpp
++++ b/src/fast/interpreter.cpp
+@@ -2796,8 +2796,7 @@ void Interpreter::AdjustVIewportOrScissor(XYWidthHeight* area, int kind) {
+             area->height = (uint32_t)(ceilf(y2) - area->y);
+         }
+ 
+-        if (!mRendersToFb || (mMsaaLevel > 1 && mCurDimensions.width == mGameWindowViewport.width &&
+-                              mCurDimensions.height == mGameWindowViewport.height)) {
++        if (!mRendersToFb || (mMsaaLevel > 1 && ViewportMatchesRendererResolution())) {
+             area->x += mGameWindowViewport.x;
+             area->y += mGfxCurrentWindowDimensions.height - (mGameWindowViewport.y + mGameWindowViewport.height);
+         }
+@@ -3642,7 +3641,8 @@ void Interpreter::GfxDpSetColorImage(uint32_t format, uint32_t size, uint32_t wi
+ // The frame's region of the target Run() draws into, as CopyFramebuffer takes it for a source (x, y from the top) and
+ // the y of its bottom edge in the target's own GL rows (a destination is not converted)
+ void Interpreter::PersistentColorRegion(int* x, int* y, int* width, int* height, int* glY) {
+-    if (mRendersToFb) {
++    // MSAA at the view's size draws into a window-sized framebuffer at the window's offsets
++    if (mRendersToFb && !(mMsaaLevel > 1 && ViewportMatchesRendererResolution())) {
+         *x = 0;
+         *y = 0;
+         *width = (int)mCurDimensions.width;
+@@ -3658,8 +3658,9 @@ void Interpreter::PersistentColorRegion(int* x, int* y, int* width, int* height,
+ }
+ 
+ void Interpreter::PersistentColorSelect(const void* address) {
+-    // not into LUS's own framebuffers (G_SETFB), and a multisampled frame cannot be a blit's destination
+-    if (address == mPersistentColorCur || mFbActive || mMsaaLevel > 1) {
++    // not into LUS's own framebuffers (G_SETFB). A multisampled frame is loaded by a draw (CopyFramebuffer: a blit
++    // cannot write one), the same colour in every sample of a pixel
++    if (address == mPersistentColorCur || mFbActive) {
+         return;
+     }
+     Flush();
+@@ -3703,7 +3704,22 @@ void Interpreter::PersistentColorStore() {
+     mRapi->UpdateFramebufferParameters(img.fb, (uint32_t)w, (uint32_t)h, 1, mRendersToFb, true, false, false);
+     img.width = (uint32_t)w;
+     img.height = (uint32_t)h;
+-    mRapi->CopyFramebuffer(img.fb, mRendersToFb ? mGameFb : 0, x, y, x + w, y + h, 0, 0, w, h);
++    int src = mRendersToFb ? mGameFb : 0;
++    if (mRendersToFb && mMsaaLevel > 1) {
++        // a multisampled frame: resolve it whole first (a resolve copies identical rectangles), into a framebuffer of
++        // the game framebuffer's size and row order (StartFrame), and store the frame's region from that
++        const bool windowSized = ViewportMatchesRendererResolution();
++        if (mPersistentColorResolveFb < 0) {
++            mPersistentColorResolveFb = mRapi->CreateFramebuffer();
++        }
++        mRapi->UpdateFramebufferParameters(
++            mPersistentColorResolveFb, windowSized ? mGfxCurrentWindowDimensions.width : mCurDimensions.width,
++            windowSized ? mGfxCurrentWindowDimensions.height : mCurDimensions.height, 1, !windowSized, true, false,
++            false);
++        mRapi->ResolveMSAAColorBuffer(mPersistentColorResolveFb, mGameFb);
++        src = mPersistentColorResolveFb;
++    }
++    mRapi->CopyFramebuffer(img.fb, src, x, y, x + w, y + h, 0, 0, w, h);
+ }
+ 
+ void Interpreter::GfxSpSetOtherMode(uint32_t shift, uint32_t num_bits, uint64_t mode) {
+@@ -5964,8 +5980,7 @@ void Interpreter::CopyFrameBuffer(int fb_dst_id, int fb_src_id, bool copyOnce, b
+ 
+     // When rendering to the main window buffer or MSAA is enabled with a buffer size equal to the view port,
+     // then the source coordinates must account for any docked ImGui elements
+-    if (fb_src_id == 0 || (mMsaaLevel > 1 && mCurDimensions.width == mGameWindowViewport.width &&
+-                           mCurDimensions.height == mGameWindowViewport.height)) {
++    if (fb_src_id == 0 || (mMsaaLevel > 1 && ViewportMatchesRendererResolution())) {
+         srcX0 = mGameWindowViewport.x;
+         srcY0 = mGameWindowViewport.y;
+         srcX1 = mGameWindowViewport.x + mGameWindowViewport.width;
+@@ -6012,8 +6027,7 @@ void Interpreter::AdjustPixelDepthCoordinates(float& x, float& y) {
+         // cancel that, so the pixel read is the one the window path reads
+         y = mCurDimensions.height - y;
+     }
+-    if (!mRendersToFb || (mMsaaLevel > 1 && mCurDimensions.width == mGameWindowViewport.width &&
+-                          mCurDimensions.height == mGameWindowViewport.height)) {
++    if (!mRendersToFb || (mMsaaLevel > 1 && ViewportMatchesRendererResolution())) {
+         x += mGameWindowViewport.x;
+         y += mGfxCurrentWindowDimensions.height - (mGameWindowViewport.y + mGameWindowViewport.height);
+     }
+@@ -6097,8 +6111,7 @@ void Interpreter::ServiceReadbacksAsync() {
+             mReadbackFbHeight = height;
+         }
+         int srcX0, srcY0, srcW, srcH;
+-        if (srcFb == 0 || (mMsaaLevel > 1 && mCurDimensions.width == mGameWindowViewport.width &&
+-                           mCurDimensions.height == mGameWindowViewport.height)) {
++        if (srcFb == 0 || (mMsaaLevel > 1 && ViewportMatchesRendererResolution())) {
+             srcX0 = mGameWindowViewport.x;
+             srcY0 = mGameWindowViewport.y;
+             srcW = mGameWindowViewport.width;
+@@ -6201,8 +6214,7 @@ void Interpreter::ServiceReadbacks() {
+ 
+         // Same source area as CopyFrameBuffer, narrowed to its centre at the native aspect ratio
+         int srcX0, srcY0, srcW, srcH;
+-        if (srcFb == 0 || (mMsaaLevel > 1 && mCurDimensions.width == mGameWindowViewport.width &&
+-                           mCurDimensions.height == mGameWindowViewport.height)) {
++        if (srcFb == 0 || (mMsaaLevel > 1 && ViewportMatchesRendererResolution())) {
+             srcX0 = mGameWindowViewport.x;
+             srcY0 = mGameWindowViewport.y;
+             srcW = mGameWindowViewport.width;

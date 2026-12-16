@@ -1018,13 +1018,14 @@ void apply_view(State& s, uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh) {
     }
 }
 
-/* after Run: a frame Fast3D drew into its game framebuffer (internal resolution, MSAA at another size) is
- * scaled into the window's viewport; MSAA at the window's size was resolved into the window by Run */
+/* after Run: a frame Fast3D drew into its game framebuffer (internal resolution, MSAA at another size; macOS and
+ * OpenGL ES always) is scaled into the window's viewport; MSAA at the window's size (where the view's size is
+ * Fast3D's own: not on macOS / ES) was resolved into the window by Run */
 void finish_view(State& s, uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh) {
     if (!s.gfx->mRendersToFb) {
         return;
     }
-    if (s.gfx->mMsaaLevel > 1 && s.gfx->mCurDimensions.width == vw && s.gfx->mCurDimensions.height == vh) {
+    if (s.gfx->mMsaaLevel > 1 && s.gfx->ViewportMatchesRendererResolution()) {
         return;
     }
     static GLuint fbo;
