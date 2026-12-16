@@ -886,16 +886,94 @@ bool build_interp(float alpha) {
         I.cuts++;
         return false;
     }
-    /* matrices: by address when the previous step used the same one (an object's own matrix), else among the
-     * previous step's matrices with the same parameters (the per-step pool) near the same ordinal: the closest one
-     * not taken. The ordinal alone mismatched objects whenever one appeared or the draw order changed (Select
-     * Course's cards, 2026-12-16 audit: a card drawn halfway to its neighbour's place in the in-between frame) */
-    std::unordered_map<uint8_t, std::vector<uint32_t>> prevByKind;
-    for (const auto& e : I.prev.mtxOrder) {
-        prevByKind[e.second].push_back(e.first);
+    /* matrices: by address when the previous step used the same one (an object's own matrix); the per-step pool's
+     * (a new address every step) are paired per G_MTX kind by aligning the two steps' lists in draw order (an edit
+     * distance: a matrix added or dropped is a gap, not a shift of every later pairing). The ordinal alone
+     * mismatched objects whenever one appeared (2026-12-16 audit: Select Course's cards ghosting between slots,
+     * Select Board's rack, a rider's head drawn apart from the body when a spray matrix joined the pool) */
+    std::unordered_map<uint32_t, uint32_t> pairOf; /* cur address -> prev address */
+    {
+        std::unordered_map<uint8_t, std::vector<uint32_t>> pk, ck;
+        std::unordered_map<uint32_t, bool> seen;
+        for (const auto& e : I.prev.mtxOrder) {
+            if (I.cur.mtx.count(e.first) == 0 && !seen[e.first]) {
+                seen[e.first] = true;
+                pk[e.second].push_back(e.first);
+            }
+        }
+        seen.clear();
+        for (const auto& e : I.cur.mtxOrder) {
+            if (I.prev.mtx.count(e.first) == 0 && !seen[e.first]) {
+                seen[e.first] = true;
+                ck[e.second].push_back(e.first);
+            }
+        }
+        /* the cost of a pairing: the rotation rows' change + the translation's in units of 200 (a rider moves
+         * <= ~40 a step at speed; parts of one rider share a translation and differ in rotation); a gap 0.6 */
+        const float kGap = 0.6f;
+        const long kBand = 24;
+        auto cost = [&](uint32_t pa, uint32_t ca) {
+            const std::array<int32_t, 16>&x = I.prev.mtx[pa], &y = I.cur.mtx[ca];
+            float rot, tr, dt = 0;
+            mtx_change(x, y, &rot, &tr);
+            for (int j = 0; j < 3; j++) {
+                const float d = mtx_elem(x, 3, j) - mtx_elem(y, 3, j);
+                dt += d * d;
+            }
+            return std::min(rot, 4.0f) + std::sqrt(dt) / 200.0f;
+        };
+        for (auto& kv : ck) {
+            const std::vector<uint32_t>& C = kv.second;
+            auto pit = pk.find(kv.first);
+            if (pit == pk.end()) {
+                continue;
+            }
+            const std::vector<uint32_t>& P = pit->second;
+            const size_t m = P.size(), n = C.size();
+            const float inf = 1e30f;
+            std::vector<float> dp((m + 1) * (n + 1), inf);
+            std::vector<uint8_t> how((m + 1) * (n + 1), 0); /* 1 pair, 2 skip prev, 3 skip cur */
+            auto at = [&](size_t i, size_t j) { return i * (n + 1) + j; };
+            dp[0] = 0;
+            for (size_t i = 0; i <= m; i++) {
+                for (size_t j = 0; j <= n; j++) {
+                    const float here = dp[at(i, j)];
+                    if (here >= inf) {
+                        continue;
+                    }
+                    if (i < m && dp[at(i + 1, j)] > here + kGap) {
+                        dp[at(i + 1, j)] = here + kGap;
+                        how[at(i + 1, j)] = 2;
+                    }
+                    if (j < n && dp[at(i, j + 1)] > here + kGap) {
+                        dp[at(i, j + 1)] = here + kGap;
+                        how[at(i, j + 1)] = 3;
+                    }
+                    if (i < m && j < n && std::labs((long)i - (long)j) <= kBand) {
+                        const float c = here + std::min(cost(P[i], C[j]), 2.0f * kGap + 0.01f);
+                        if (dp[at(i + 1, j + 1)] > c) {
+                            dp[at(i + 1, j + 1)] = c;
+                            how[at(i + 1, j + 1)] = 1;
+                        }
+                    }
+                }
+            }
+            for (size_t i = m, j = n; i > 0 || j > 0;) {
+                const uint8_t h = how[at(i, j)];
+                if (h == 1) {
+                    pairOf[C[j - 1]] = P[i - 1];
+                    i--;
+                    j--;
+                } else if (h == 2) {
+                    i--;
+                } else {
+                    j--;
+                }
+            }
+        }
     }
     std::unordered_map<uint8_t, size_t> ord;
-    std::unordered_map<uint32_t, bool> done, taken;
+    std::unordered_map<uint32_t, bool> done;
     for (const auto& e : I.cur.mtxOrder) {
         const size_t k = ord[e.second]++;
         if (done[e.first]) {
@@ -908,38 +986,18 @@ bool build_interp(float alpha) {
         auto it = I.prev.mtx.find(e.first);
         if (it != I.prev.mtx.end()) {
             a = &it->second;
-            mtx_change(*a, b, &rot, &tr);
         } else {
-            /* the score: translation first (where an object is tells it from its neighbours; a turning one, the
-             * selected board on Select Board, keeps its ordinal), the same ordinal kept below 0.1 */
-            const auto& v = prevByKind[e.second];
-            const long W = 8; /* the ordinals searched either side */
-            float best = 1e30f;
-            uint32_t bestAddr = 0;
-            for (long d = 0; d <= W && best > (d == 1 ? 0.1f : 0.02f); d++) {
-                for (int sgn = 0; sgn < (d == 0 ? 1 : 2); sgn++) {
-                    const long j = sgn ? (long)k - d : (long)k + d;
-                    if (j < 0 || j >= (long)v.size() || taken[v[(size_t)j]] || I.cur.mtx.count(v[(size_t)j]) != 0) {
-                        continue; /* taken, or the previous step's own matrix of an object still drawn */
-                    }
-                    float r2, t2;
-                    mtx_change(I.prev.mtx[v[(size_t)j]], b, &r2, &t2);
-                    if (t2 + 0.25f * r2 < best) {
-                        best = t2 + 0.25f * r2;
-                        bestAddr = v[(size_t)j];
-                        rot = r2;
-                        tr = t2;
-                    }
-                }
+            auto pr = pairOf.find(e.first);
+            if (pr != pairOf.end()) {
+                a = &I.prev.mtx[pr->second];
             }
-            if (bestAddr != 0) {
-                taken[bestAddr] = true;
-                a = &I.prev.mtx[bestAddr];
-            }
+        }
+        if (a != nullptr) {
+            mtx_change(*a, b, &rot, &tr);
         }
         if (I.logAll && alpha == 0.5f) {
             std::printf("interp: step %u mtx %08x k %zu flags %02x <- %s rot %.3f tr %.3f t %.0f %.0f %.0f\n", I.cur.step,
-                        e.first, k, e.second, it != I.prev.mtx.end() ? "same" : "near", rot, tr, mtx_elem(b, 3, 0),
+                        e.first, k, e.second, it != I.prev.mtx.end() ? "same" : a ? "paired" : "none", rot, tr, mtx_elem(b, 3, 0),
                         mtx_elem(b, 3, 1), mtx_elem(b, 3, 2));
         }
         if (a == nullptr) {
@@ -950,7 +1008,7 @@ bool build_interp(float alpha) {
         if ((e.second & 1) == 0 && (rot > 0.5f || tr > 0.25f)) {
             if (I.log && alpha == 0.5f) {
                 std::printf("interp: step %u snap mtx %08x %s k %zu flags %02x rot %.3f tr %.3f\n", I.cur.step, e.first,
-                            it != I.prev.mtx.end() ? "same" : "ordinal", k, e.second, rot, tr);
+                            it != I.prev.mtx.end() ? "same" : "paired", k, e.second, rot, tr);
             }
             I.snappedMtx++;
             continue;
@@ -965,7 +1023,13 @@ bool build_interp(float alpha) {
         I.mtxRep[(Mtx*)port_gptr(e.first)] = f;
     }
     /* vertices written on the CPU (the riders' skinned bodies, in world space) at the same address both steps */
-    I.vtxStore.reserve(I.cur.vtx.size());
+    struct Lerped {
+        uint32_t addr;
+        int maxd;
+        std::vector<uint8_t> out;
+    };
+    std::vector<Lerped> lv;
+    lv.reserve(I.cur.vtx.size());
     for (const auto& e : I.cur.vtx) {
         auto it = I.prev.vtx.find(e.first);
         if (it == I.prev.vtx.end() || it->second.size() < e.second.size() ||
@@ -985,12 +1049,35 @@ bool build_interp(float alpha) {
             }
             std::memcpy(out.data() + v * 16, a3, 6);
         }
-        if (maxd > 2000) { /* a respawn / teleport, or another object in the same buffer */
+        lv.push_back({ e.first, maxd, std::move(out) });
+    }
+    /* a buffer that moved far more than the step's typical one is a respawn, not motion: the pooled 4-vertex
+     * quads of the snow spray / trails are rewritten elsewhere (2026-12-16 audit: 478 .. 1480 units against the
+     * riders' bodies' <= ~40), and lerping them drew long streaks from the old place to the new. Snapped: above
+     * 2000, or above max(256, 6 x the median of the step's moved buffers) */
+    int typical = 0;
+    if (!lv.empty()) {
+        std::vector<int> m;
+        m.reserve(lv.size());
+        for (const Lerped& l : lv) {
+            m.push_back(l.maxd);
+        }
+        std::nth_element(m.begin(), m.begin() + (long)(m.size() / 2), m.end());
+        typical = m[m.size() / 2];
+    }
+    const int limit = std::min(2000, std::max(256, 6 * typical));
+    I.vtxStore.reserve(lv.size());
+    for (Lerped& l : lv) {
+        if (I.logAll && alpha == 0.5f) {
+            std::printf("interp: step %u vtx %08x n %zu maxd %d limit %d\n", I.cur.step, l.addr, l.out.size() / 16,
+                        l.maxd, limit);
+        }
+        if (l.maxd > limit) {
             I.snappedVtx++;
             continue;
         }
-        I.vtxStore.push_back(std::move(out));
-        I.vtxRep[(const void*)port_gptr(e.first)] = I.vtxStore.back().data();
+        I.vtxStore.push_back(std::move(l.out));
+        I.vtxRep[(const void*)port_gptr(l.addr)] = I.vtxStore.back().data();
     }
     return true;
 }

@@ -138,7 +138,7 @@ void SettingsMenu::build(std::vector<Item>& v) {
                "How an internal resolution other than the window's is scaled to it.");
             {
                 Item* it = en("Anti-aliasing", "graphics.msaa", &s->msaa, { "Off", "2x MSAA", "4x MSAA", "8x MSAA" },
-                              false, "Multisampling. With it on, undrawn pixels are black (no N64 framebuffer reuse).");
+                              false, "Multisampling (smooth edges). Off: the N64's look.");
                 it->vals = { 1, 2, 4, 8 };
             }
             {
