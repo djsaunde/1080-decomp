@@ -494,6 +494,7 @@ struct Interp {
     bool cut = false;     /* the step is a camera cut: not interpolated */
     uint32_t frames = 0, cuts = 0, snappedMtx = 0, snappedVtx = 0, lerpedRects = 0;
     bool log = false;
+    bool logAll = false; /* PORT_INTERP_LOG=2: every matrix's match */
 };
 Interp sInterp;
 
@@ -885,36 +886,65 @@ bool build_interp(float alpha) {
         I.cuts++;
         return false;
     }
-    /* matrices: by address when the previous step used the same one (an object's own matrix), else by ordinal
-     * among the step's matrices with the same parameters (the per-step pool) */
+    /* matrices: by address when the previous step used the same one (an object's own matrix), else among the
+     * previous step's matrices with the same parameters (the per-step pool) near the same ordinal: the closest one
+     * not taken. The ordinal alone mismatched objects whenever one appeared or the draw order changed (Select
+     * Course's cards, 2026-12-16 audit: a card drawn halfway to its neighbour's place in the in-between frame) */
     std::unordered_map<uint8_t, std::vector<uint32_t>> prevByKind;
     for (const auto& e : I.prev.mtxOrder) {
         prevByKind[e.second].push_back(e.first);
     }
     std::unordered_map<uint8_t, size_t> ord;
-    std::unordered_map<uint32_t, bool> done;
+    std::unordered_map<uint32_t, bool> done, taken;
     for (const auto& e : I.cur.mtxOrder) {
         const size_t k = ord[e.second]++;
         if (done[e.first]) {
             continue;
         }
         done[e.first] = true;
+        const std::array<int32_t, 16>& b = I.cur.mtx[e.first];
         const std::array<int32_t, 16>* a = nullptr;
+        float rot = 0, tr = 0;
         auto it = I.prev.mtx.find(e.first);
         if (it != I.prev.mtx.end()) {
             a = &it->second;
+            mtx_change(*a, b, &rot, &tr);
         } else {
-            auto& v = prevByKind[e.second];
-            if (k < v.size()) {
-                a = &I.prev.mtx[v[k]];
+            /* the score: translation first (where an object is tells it from its neighbours; a turning one, the
+             * selected board on Select Board, keeps its ordinal), the same ordinal kept below 0.1 */
+            const auto& v = prevByKind[e.second];
+            const long W = 8; /* the ordinals searched either side */
+            float best = 1e30f;
+            uint32_t bestAddr = 0;
+            for (long d = 0; d <= W && best > (d == 1 ? 0.1f : 0.02f); d++) {
+                for (int sgn = 0; sgn < (d == 0 ? 1 : 2); sgn++) {
+                    const long j = sgn ? (long)k - d : (long)k + d;
+                    if (j < 0 || j >= (long)v.size() || taken[v[(size_t)j]] || I.cur.mtx.count(v[(size_t)j]) != 0) {
+                        continue; /* taken, or the previous step's own matrix of an object still drawn */
+                    }
+                    float r2, t2;
+                    mtx_change(I.prev.mtx[v[(size_t)j]], b, &r2, &t2);
+                    if (t2 + 0.25f * r2 < best) {
+                        best = t2 + 0.25f * r2;
+                        bestAddr = v[(size_t)j];
+                        rot = r2;
+                        tr = t2;
+                    }
+                }
             }
+            if (bestAddr != 0) {
+                taken[bestAddr] = true;
+                a = &I.prev.mtx[bestAddr];
+            }
+        }
+        if (I.logAll && alpha == 0.5f) {
+            std::printf("interp: step %u mtx %08x k %zu flags %02x <- %s rot %.3f tr %.3f t %.0f %.0f %.0f\n", I.cur.step,
+                        e.first, k, e.second, it != I.prev.mtx.end() ? "same" : "near", rot, tr, mtx_elem(b, 3, 0),
+                        mtx_elem(b, 3, 1), mtx_elem(b, 3, 2));
         }
         if (a == nullptr) {
             continue;
         }
-        const std::array<int32_t, 16>& b = I.cur.mtx[e.first];
-        float rot, tr;
-        mtx_change(*a, b, &rot, &tr);
         /* the projection x view only snaps with the whole frame (detect_cut); an object's matrix that turned more
          * than ~30 degrees or jumped is drawn as the step (an element-wise lerp would shrink it) */
         if ((e.second & 1) == 0 && (rot > 0.5f || tr > 0.25f)) {
@@ -974,19 +1004,41 @@ void rect_hook(const void* cmd, int32_t* ulx, int32_t* uly, int32_t* lrx, int32_
     }
     const RectPlan& p = it->second;
     if (I.alpha < 1.0f && p.lerp) {
-        auto pr = I.prev.rects.find(p.key);
-        if (pr != I.prev.rects.end()) {
-            int32_t* c[4] = { ulx, uly, lrx, lry };
-            int32_t d = 0;
-            for (int k = 0; k < 4; k++) {
-                d = std::max(d, std::abs(*c[k] - pr->second[k]));
-            }
-            if (d != 0 && d <= 48 * 4) {
-                for (int k = 0; k < 4; k++) {
-                    *c[k] = pr->second[k] + (int32_t)lroundf((*c[k] - pr->second[k]) * I.alpha);
+        /* the previous step's rectangle of the same image nearest this one, among the ordinals around its own: a
+         * rectangle added before it (a stat bar's growing segments on Select Rider / Board, 2026-12-16 audit) shifts
+         * the ordinals after it, and lerping by ordinal alone drew every later segment towards its neighbour's
+         * place (dashed bars in the in-between frames) */
+        int32_t* c[4] = { ulx, uly, lrx, lry };
+        const std::array<int32_t, 4>* best = nullptr;
+        int32_t bestD = INT32_MAX;
+        const uint64_t base = p.key & ~(uint64_t)0xFFFFFF;
+        const int64_t ord = (int64_t)(p.key & 0xFFFFFF);
+        for (int64_t dd = 0; dd <= 8 && bestD != 0; dd++) {
+            for (int sgn = 0; sgn < (dd == 0 ? 1 : 2); sgn++) {
+                const int64_t j = sgn ? ord - dd : ord + dd;
+                if (j < 0) {
+                    continue;
                 }
-                I.lerpedRects++;
+                auto pr = I.prev.rects.find(base | (uint64_t)j);
+                if (pr == I.prev.rects.end()) {
+                    continue;
+                }
+                int32_t d = 0;
+                for (int k = 0; k < 4; k++) {
+                    d = std::max(d, std::abs(*c[k] - pr->second[k]));
+                }
+                if (d < bestD) {
+                    bestD = d;
+                    best = &pr->second;
+                }
             }
+        }
+        if (best != nullptr && bestD != 0 && bestD <= 48 * 4) {
+            const std::array<int32_t, 4> a = *best;
+            for (int k = 0; k < 4; k++) {
+                *c[k] = a[k] + (int32_t)lroundf((*c[k] - a[k]) * I.alpha);
+            }
+            I.lerpedRects++;
         }
     }
     *ulx += p.shift;
@@ -1316,6 +1368,8 @@ void port_fast3d_interp_stats(uint32_t* frames, uint32_t* cuts, uint32_t* snappe
 
 void port_fast3d_interp_log(bool on) {
     sInterp.log = on;
+    const char* e = std::getenv("PORT_INTERP_LOG");
+    sInterp.logAll = on && e != nullptr && std::strcmp(e, "2") == 0;
 }
 
 int port_fast3d_depth_now(uint32_t img, uint32_t idx) {

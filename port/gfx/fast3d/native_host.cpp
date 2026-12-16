@@ -28,6 +28,9 @@
  *   PORT_NATIVE_PNG_INTERP=1  with PORT_NATIVE_PNG and an fps above 30: also DIR/native_sSTEP_fK.png, the
  *                             step's interpolated frames (K = 1 .. frames per step - 1)
  *   PORT_INTERP_LOG=1         the camera change per step (cut detection of the fps interpolation)
+ *   PORT_INTERP_AUDIT=FILE    every presented frame (steps and interpolated ones) to FILE as a thumbnail, the window
+ *                             box-averaged by PORT_INTERP_AUDIT_DIV (default 8): per frame u32 step, u32 sub (0 = the
+ *                             step's frame), u32 w, u32 h, then w x h RGB bytes (the 60 fps audit's input)
  *   PORT_PREWARM=0            no pre-warming (plan 36: shader programs and pooled textures made in the loop's
  *                             waits, from prewarm_seed.h and 1080-gfx.cache next to the settings file)
  *   PORT_PREWARM_RECORD=FILE  write what the session used to FILE at exit, real time or not (prewarm-seed.sh)
@@ -160,6 +163,8 @@ struct Host {
     uint32_t secFrames = 0;
     /* PORT_FPS (plan 27.3) */
     bool pngInterp = false;
+    FILE* audit = nullptr; /* PORT_INTERP_AUDIT */
+    int auditDiv = 8;
     bool paced = false;   /* the main loop calls port_native_idle (real-time play): frames are spread over it */
     bool pending = false; /* the step's frame is drawn (read-backs answered) but not presented yet */
     bool realtime = false;      /* the main loop paces itself (it calls port_native_idle) */
@@ -191,6 +196,38 @@ bool png_wanted(const Host& h, uint32_t step) {
         }
     }
     return false;
+}
+
+/* PORT_INTERP_AUDIT: the frame drawn last, box-averaged, appended to the audit file */
+void write_audit(Host& h, uint32_t step, int sub) {
+    const int W = (int)h.win.w, H = (int)h.win.h, d = std::max(1, h.auditDiv);
+    const uint32_t tw = (uint32_t)(W / d), th = (uint32_t)(H / d);
+    std::vector<uint8_t> px((size_t)W * H * 4);
+    glFinish();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    std::vector<uint8_t> t((size_t)tw * th * 3);
+    for (uint32_t y = 0; y < th; y++) {
+        for (uint32_t x = 0; x < tw; x++) {
+            unsigned acc[3] = { 0, 0, 0 };
+            for (int yy = 0; yy < d; yy++) {
+                /* glReadPixels' rows run bottom-up: the thumbnail's top row first */
+                const uint8_t* row = px.data() + ((size_t)(H - 1 - (int)(y * d + yy)) * W + x * d) * 4;
+                for (int xx = 0; xx < d; xx++) {
+                    acc[0] += row[xx * 4];
+                    acc[1] += row[xx * 4 + 1];
+                    acc[2] += row[xx * 4 + 2];
+                }
+            }
+            for (int c = 0; c < 3; c++) {
+                t[((size_t)y * tw + x) * 3 + c] = (uint8_t)(acc[c] / (unsigned)(d * d));
+            }
+        }
+    }
+    const uint32_t hdr[4] = { step, (uint32_t)sub, tw, th };
+    std::fwrite(hdr, sizeof(hdr), 1, h.audit);
+    std::fwrite(t.data(), 1, t.size(), h.audit);
 }
 
 void write_window_png(const Host& h, uint32_t step, int sub = 0) {
@@ -626,6 +663,10 @@ extern "C" unsigned port_native_open(void) {
     h->swapEveryStep = env("PORT_NATIVE_SWAP_EVERY_STEP") != nullptr && std::strcmp(env("PORT_NATIVE_SWAP_EVERY_STEP"), "0") != 0;
     h->pngInterp = env("PORT_NATIVE_PNG_INTERP") != nullptr && std::strcmp(env("PORT_NATIVE_PNG_INTERP"), "0") != 0;
     port_fast3d_interp_log(env("PORT_INTERP_LOG") != nullptr);
+    if (env("PORT_INTERP_AUDIT") != nullptr) {
+        h->audit = std::fopen(env("PORT_INTERP_AUDIT"), "wb");
+        h->auditDiv = env("PORT_INTERP_AUDIT_DIV") != nullptr ? std::atoi(env("PORT_INTERP_AUDIT_DIV")) : 8;
+    }
     h->secStart = live_now_s();
     sHost = h;
     if (cfg->perf) {
@@ -740,6 +781,9 @@ void present(Host& h, uint32_t step, int sub, bool deferSwap = false) {
     }
     if ((sub == 0 || h.pngInterp) && png_wanted(h, step)) {
         write_window_png(h, step, sub);
+    }
+    if (h.audit != nullptr) {
+        write_audit(h, step, sub);
     }
     if (deferSwap) {
         if (h.swapPending) {
@@ -966,6 +1010,10 @@ extern "C" void port_native_close(void) {
     Host* h = sHost;
     if (h == nullptr) {
         return;
+    }
+    if (h->audit != nullptr) {
+        std::fclose(h->audit);
+        h->audit = nullptr;
     }
     complete(*h);
     swap_pending(*h);
