@@ -36,6 +36,15 @@ Keys (rebindable: F1; on a MacBook, F1 / F11 may need the fn key)
   F3 perf log on / off: once a second a "perf:" line goes to 1080.log (where the time goes, for a bug
      report about slow or choppy play; [debug] perf = 1 in 1080.ini turns it on from the start)
 
+Graphics (F1 > Graphics)
+  By default the picture fills the window's width (widescreen; the HUD moves to the edges), edges are smoothed
+  (4x MSAA) and 60 frames a second are shown (the game still runs at 30 steps a second: the frames between two
+  steps are interpolated). The first row, "Original N64 look", sets everything back to the N64's picture in one
+  press (4:3, no anti-aliasing, 30 fps); "Enhanced defaults" brings the extras back. Each setting stays changeable
+  on its own afterwards. In 1080.ini: [graphics] original = 1 (or the environment variable PORT_ORIGINAL=1).
+  Settings files written by an older build keep any extra you had turned on; the old off values become the new
+  defaults once.
+
 Gamepads (the controllers SDL knows: Xbox, PlayStation, Switch Pro, MFi ...; up to 4)
   Left stick = stick, A = A, B / X = B, Y = C-up, LB / LT = Z, RB / RT = R, Back = L, Start = START,
   right stick = C buttons, D-pad = D-pad. Gamepad 1 is controller 1; more pads and players in F1.

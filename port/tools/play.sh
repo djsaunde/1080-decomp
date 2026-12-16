@@ -32,7 +32,8 @@
 # Keys (the defaults; F1 = the settings menu: rebinding, graphics, audio, window, a second controller):
 # arrows / WASD stick (Shift = half), X or Space = A, Z = B, C = Z, Enter = START, Q = L,
 # E = R, I / J / K / L = C buttons, T / F / G / H = D-pad, F11 = fullscreen (the window also resizes;
-# the frame is letterboxed at 4:3), Esc = quit. A Linux joystick
+# widescreen, the default, fills it; the Original N64 preset, F1 > Graphics or PORT_ORIGINAL=1, letterboxes the
+# 4:3 picture), Esc = quit. A Linux joystick
 # (/dev/input/js0, else the first evdev gamepad /dev/input/event*) is used when present. Needs an
 # X display (WSLg: DISPLAY=:0). Sound goes to PulseAudio ($PULSE_SERVER; WSLg's
 # unix:/mnt/wslg/PulseServer); without a server the game plays silent.

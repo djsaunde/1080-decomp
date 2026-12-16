@@ -45,7 +45,10 @@ Where things are
 Notes
   - Sound: SDL's AAudio / OpenSL ES output with a 100 ms buffer; raise it in the menu (Audio > Buffer) if it
     crackles, lower it for less delay.
-  - Graphics: OpenGL ES 3.0 (libultraship's Fast3D). MSAA is not available on ES; the internal resolution, widescreen
-    and frame-rate settings work as on the PC.
+  - Graphics: OpenGL ES 3.0 (libultraship's Fast3D). As on the PC, widescreen and 60 fps (interpolated frames between
+    the game's 30 steps a second) are on by default; the menu's first Graphics row, "Original N64 look" (Select +
+    Start, then A), sets 4:3 / 30 fps in one press, and each setting stays changeable afterwards. MSAA is not
+    available on ES yet (the Anti-aliasing row's value has no effect there); the internal resolution works as on
+    the PC.
   - The second screen of dual-screen devices is not used yet.
   - The game runs as WebAssembly translated to C (wasm2c), compiled natively for arm64, as the macOS build.

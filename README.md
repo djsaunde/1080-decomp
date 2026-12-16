@@ -77,6 +77,8 @@ Put the ROM in `~/Library/Application Support/1080-pc/` as `baserom.z64`, or pic
 **Controls:** arrows or WASD steer; X or Space is A; Z is B; C is Z; Q and E are L and R; Enter is Start.
 IJKL are the C buttons and TFGH the D-pad. Gamepads use the Xbox layout.
 F1 opens settings and rebinding, F11 toggles fullscreen and Esc quits.
+Widescreen, 4x anti-aliasing and 60 fps (interpolated) are on by default; the settings' first Graphics row,
+"Original N64 look", puts back 4:3 at 30 fps without anti-aliasing (or `PORT_ORIGINAL=1`).
 Saves, `1080.ini` and `1080.log` go next to the program (macOS: the folder above).
 
 ### Building the port
