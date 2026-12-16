@@ -28,7 +28,10 @@ static const char* const kDefaultPad[PIA_COUNT] = {
 static const char* const kShade[] = { "n64", "persp", NULL };
 static const char* const kFilter[] = { "n64", "linear", "nearest", NULL };
 
-enum EnvKind { ENV_NONE, ENV_NOT0, ENV_EQ1, ENV_SHADE, ENV_FILTER, ENV_SCALE, ENV_INT, ENV_LATENCY };
+enum EnvKind { ENV_NONE, ENV_NOT0, ENV_EQ1, ENV_SHADE, ENV_FILTER, ENV_SCALE, ENV_INT, ENV_LATENCY, ENV_ORIGINAL };
+
+/* the first line port_settings_save writes: a file that has it was written by the game (migration, settings.h) */
+static const char kHeader[] = "# 1080 Snowboarding PC port settings (port/settings.h).";
 
 typedef struct IntField {
     const char* section;
@@ -46,11 +49,12 @@ static const IntField kFields[] = {
     { "graphics", "shade", F(gfx_shade), kShade, "PORT_GFX_SHADE", ENV_SHADE, "n64 (screen-space linear) | persp (restart)" },
     { "graphics", "filter", F(gfx_filter), kFilter, "PORT_GFX_FILTER", ENV_FILTER, "n64 (3-point) | linear | nearest (restart)" },
     { "graphics", "clear", F(gfx_clear), NULL, "PORT_GFX_CLEAR", ENV_EQ1, "0: the N64 framebuffers persist; 1: clear each frame (restart)" },
-    { "graphics", "widescreen", F(widescreen), NULL, "PORT_WIDESCREEN", ENV_INT, "1: fill the window's aspect ratio (wider view); 0: 4:3" },
+    { "graphics", "original", F(original), NULL, "PORT_ORIGINAL", ENV_ORIGINAL, "1: the Original N64 preset over the values below (4:3, no MSAA, 30 fps)" },
+    { "graphics", "widescreen", F(widescreen), NULL, "PORT_WIDESCREEN", ENV_INT, "1: fill the window's aspect ratio (wider view); 0: 4:3 (N64)" },
     { "graphics", "hud_edges", F(hud_edges), NULL, "PORT_HUD_EDGES", ENV_INT, "widescreen: 1 = HUD panels at the window's edges" },
     { "graphics", "resolution", F(resolution), NULL, "PORT_INTERNAL_RES", ENV_INT, "0 = the window's, N = N x 240 lines" },
-    { "graphics", "msaa", F(msaa), NULL, "PORT_MSAA", ENV_INT, "anti-aliasing samples: 1 (off), 2, 4, 8" },
-    { "graphics", "fps", F(fps), NULL, "PORT_FPS", ENV_INT, "30 = the game's step; 60, 120, ... = interpolated frames" },
+    { "graphics", "msaa", F(msaa), NULL, "PORT_MSAA", ENV_INT, "anti-aliasing samples: 1 (off, N64), 2, 4, 8" },
+    { "graphics", "fps", F(fps), NULL, "PORT_FPS", ENV_INT, "30 = the game's step (N64); 60, 120, ... = interpolated frames" },
     { "graphics", "scale_filter", F(scale_filter), NULL, "PORT_SCALE_FILTER", ENV_INT, "resolution scaling: 1 linear, 0 nearest" },
     { "window", "scale", F(scale), NULL, "PORT_NATIVE_SCALE", ENV_SCALE, "window = scale x 320x240 (restart)" },
     { "window", "vsync", F(vsync), NULL, "PORT_NATIVE_VSYNC", ENV_INT, "0: the game's 30 Hz step paces the frames" },
@@ -82,6 +86,7 @@ static int sInit;
 static char sPath[1024];
 static int sFileVal[NFIELDS]; /* the value the file gave (or the default), before the environment */
 static unsigned char sEnvOver[NFIELDS], sTouched[NFIELDS];
+static const char* sEnvName[NFIELDS]; /* the variable that set it (its own, or PORT_ORIGINAL) */
 
 static int* field_ptr(PortSettings* s, const IntField* f) {
     return (int*)((char*)s + f->off);
@@ -121,12 +126,14 @@ void port_settings_defaults(PortSettings* s) {
     s->gfx_shade = 0;
     s->gfx_filter = 0;
     s->gfx_clear = 0;
-    s->widescreen = 0;
+    /* the extras on (settings version 2, 2026-12-16); port_settings_original() is the N64's look */
+    s->widescreen = 1;
     s->hud_edges = 1;
     s->resolution = 0;
-    s->msaa = 1;
-    s->fps = 30;
+    s->msaa = 4;
+    s->fps = 60;
     s->scale_filter = 1;
+    s->original = 0;
     s->scale = 3;
     s->vsync = 0;
     s->fullscreen = 0;
@@ -143,6 +150,81 @@ void port_settings_defaults(PortSettings* s) {
     for (i = 0; i < PORT_SETTINGS_PLAYERS; i++) {
         port_settings_player_defaults(&s->player[i], i);
     }
+}
+
+/* the Original N64 preset's values (settings.h) */
+typedef struct PresetValue {
+    size_t off;
+    int n64, restart;
+} PresetValue;
+#define F(m) offsetof(PortSettings, m)
+static const PresetValue kOriginal[] = {
+    { F(gfx_clip), 1, 1 }, { F(gfx_shade), 0, 1 }, { F(gfx_filter), 0, 1 }, { F(gfx_clear), 0, 1 },
+    { F(widescreen), 0, 0 }, { F(msaa), 1, 0 }, { F(fps), 30, 0 },
+};
+/* the graphics page's values that "Defaults" resets (kOriginal's and the rest of the page) */
+static const size_t kGraphics[] = {
+    F(gfx_clip), F(gfx_shade), F(gfx_filter), F(gfx_clear), F(widescreen), F(hud_edges), F(resolution), F(msaa),
+    F(fps), F(scale_filter),
+};
+#undef F
+#define NORIGINAL (sizeof(kOriginal) / sizeof(kOriginal[0]))
+#define NGRAPHICS (sizeof(kGraphics) / sizeof(kGraphics[0]))
+
+static int is_restart(size_t off) {
+    size_t i;
+    for (i = 0; i < NORIGINAL; i++) {
+        if (kOriginal[i].off == off) {
+            return kOriginal[i].restart;
+        }
+    }
+    return 0;
+}
+
+int port_settings_original(PortSettings* s, int* restart) {
+    size_t i;
+    int n = 0;
+    for (i = 0; i < NORIGINAL; i++) {
+        int* p = (int*)((char*)s + kOriginal[i].off);
+        if (*p != kOriginal[i].n64) {
+            *p = kOriginal[i].n64;
+            n++;
+            if (restart != NULL && kOriginal[i].restart) {
+                *restart = 1;
+            }
+        }
+    }
+    return n;
+}
+
+int port_settings_graphics_defaults(PortSettings* s, int* restart) {
+    PortSettings d;
+    size_t i;
+    int n = 0;
+    port_settings_defaults(&d);
+    for (i = 0; i < NGRAPHICS; i++) {
+        int* p = (int*)((char*)s + kGraphics[i]);
+        int v = *(const int*)((const char*)&d + kGraphics[i]);
+        if (*p != v) {
+            *p = v;
+            n++;
+            if (restart != NULL && is_restart(kGraphics[i])) {
+                *restart = 1;
+            }
+        }
+    }
+    s->original = 0;
+    return n;
+}
+
+int port_settings_is_original(const PortSettings* s) {
+    size_t i;
+    for (i = 0; i < NORIGINAL; i++) {
+        if (*(const int*)((const char*)s + kOriginal[i].off) != kOriginal[i].n64) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 PortSettings* port_settings(void) {
@@ -233,15 +315,23 @@ static void set_player(PortPlayerInput* p, const char* key, const char* v) {
     }
 }
 
+/* the file's [settings] version (0: none) and whether the game wrote it (kHeader), from the last read_file */
+static int sFileVersion, sFileByGame;
+
 static int read_file(PortSettings* s, const char* path) {
     char line[512], section[64] = "";
     FILE* f = fopen(path, "r");
+    sFileVersion = 0;
+    sFileByGame = 0;
     if (f == NULL) {
         return 0;
     }
     while (fgets(line, sizeof(line), f) != NULL) {
         char *p, *eq, *key, *val;
         size_t i;
+        if (strncmp(line, kHeader, sizeof(kHeader) - 1) == 0) {
+            sFileByGame = 1;
+        }
         p = strpbrk(line, "#;");
         if (p != NULL) {
             *p = '\0';
@@ -265,6 +355,12 @@ static int read_file(PortSettings* s, const char* path) {
         *eq = '\0';
         key = trim(p);
         val = trim(eq + 1);
+        if (strcmp(section, "settings") == 0) {
+            if (strcmp(key, "version") == 0) {
+                sFileVersion = atoi(val);
+            }
+            continue;
+        }
         if (strncmp(section, "input.p", 7) == 0) {
             int n = atoi(section + 7);
             if (n >= 1 && n <= PORT_SETTINGS_PLAYERS) {
@@ -288,15 +384,38 @@ static int read_file(PortSettings* s, const char* path) {
 
 /* the PORT_* variable's value, as the code that read it before M7 interpreted it */
 static void apply_env(PortSettings* s) {
-    size_t i;
+    size_t i, k;
+    const char* orig = getenv("PORT_ORIGINAL");
+    const int origEnv = orig != NULL && *orig != '\0';
+    for (i = 0; i < NFIELDS; i++) {
+        sFileVal[i] = *field_ptr(s, &kFields[i]);
+        sEnvOver[i] = 0;
+        sTouched[i] = 0;
+        sEnvName[i] = NULL;
+    }
+    /* the Original N64 preset first (the file's original = 1, or PORT_ORIGINAL): a single value's own variable
+     * (PORT_FPS=60 PORT_ORIGINAL=1) is applied after it and wins */
+    if (origEnv) {
+        s->original = strcmp(orig, "0") != 0;
+    }
+    if (s->original) {
+        port_settings_original(s, NULL);
+    }
     for (i = 0; i < NFIELDS; i++) {
         const IntField* f = &kFields[i];
         const char* v = f->env != NULL ? getenv(f->env) : NULL;
         int* p = field_ptr(s, f);
-        sFileVal[i] = *p;
-        sEnvOver[i] = 0;
-        sTouched[i] = 0;
-        if (v == NULL || *v == '\0') {
+        if (origEnv && (s->original || f->envKind == ENV_ORIGINAL)) {
+            for (k = 0; k < NORIGINAL; k++) {
+                if (kOriginal[k].off == f->off || f->envKind == ENV_ORIGINAL) {
+                    /* set by PORT_ORIGINAL for this run: the file keeps its value */
+                    sEnvOver[i] = 1;
+                    sEnvName[i] = "PORT_ORIGINAL";
+                    break;
+                }
+            }
+        }
+        if (v == NULL || *v == '\0' || f->envKind == ENV_ORIGINAL) {
             continue;
         }
         switch (f->envKind) {
@@ -310,6 +429,23 @@ static void apply_env(PortSettings* s) {
             default: continue;
         }
         sEnvOver[i] = 1;
+        sEnvName[i] = f->env;
+    }
+}
+
+/* a pre-version-2 file the game wrote (settings.h): its extras at the old off values are the old defaults */
+static void migrate(PortSettings* s) {
+    if (sFileVersion >= 2 || !sFileByGame) {
+        return;
+    }
+    if (s->widescreen == 0) {
+        s->widescreen = 1;
+    }
+    if (s->msaa == 1) {
+        s->msaa = 4;
+    }
+    if (s->fps == 30) {
+        s->fps = 60;
     }
 }
 
@@ -324,6 +460,9 @@ int port_settings_load(PortSettings* s, const char* path) {
         sInit = 1;
     }
     ok = read_file(s, path);
+    if (ok) {
+        migrate(s);
+    }
     apply_env(s);
     return ok;
 }
@@ -341,7 +480,7 @@ static int field_index(const char* field) {
 
 const char* port_settings_env_overridden(const char* field) {
     int i = field_index(field);
-    return (i >= 0 && sEnvOver[i] && !sTouched[i]) ? kFields[i].env : NULL;
+    return (i >= 0 && sEnvOver[i] && !sTouched[i]) ? sEnvName[i] : NULL;
 }
 
 void port_settings_touch(const char* field) {
@@ -365,8 +504,10 @@ int port_settings_save(const PortSettings* s, const char* path) {
     if (f == NULL) {
         return 0;
     }
-    fprintf(f, "# 1080 Snowboarding PC port settings (port/settings.h). Written by the settings menu (F1).\n"
-               "# The PORT_* environment variables override these values.\n");
+    fprintf(f, "%s Written by the settings menu (F1).\n"
+               "# The PORT_* environment variables override these values.\n"
+               "\n[settings]\nversion = %d    ; the file's format (2: the extras on by default)\n",
+            kHeader, PORT_SETTINGS_VERSION);
     for (i = 0; i < NFIELDS; i++) {
         const IntField* fd = &kFields[i];
         int v = (sEnvOver[i] && !sTouched[i]) ? sFileVal[i] : *(const int*)((const char*)s + fd->off);

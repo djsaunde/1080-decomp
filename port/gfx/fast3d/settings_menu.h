@@ -1,7 +1,8 @@
 /* port/gfx/fast3d: the in-game settings menu (PC port plan M7, section 27).
  *
  * F1 opens it over the game; while it is open the game sees every controller released
- * (port_input_suspend). Pages: Graphics, Window, Audio, P1..P4 (bindings: "press a key / button").
+ * (port_input_suspend). Pages: Graphics (its first rows: the Original N64 look / Enhanced defaults presets),
+ * Window, Audio, P1..P4 (bindings: "press a key / button").
  * Every change is written to the settings file at once (port/settings.h); the ones that need a restart say so.
  *
  * Portable: no X11 / GL. The host gives it key names (input_map.h names), calls tick() each poll (the
@@ -45,6 +46,7 @@ class SettingsMenu {
     void change(Item& it, int dir);
     void activate(Item& it, bool add);
     void saved(const char* field, bool restart);
+    void preset(bool original); /* the Graphics page's Original N64 look / Enhanced defaults rows */
     void bind(const std::string& name);
     void render();
     void padMenu();

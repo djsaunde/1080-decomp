@@ -635,6 +635,9 @@ extern "C" unsigned port_native_open(void) {
                 ao.mute ? "muted" : "on", (void*)h->block);
     std::printf("native: settings %s (%s)%s\n", port_settings_path(), haveFile ? "read" : "none: the defaults",
                 h->in.menu ? "; F1 = settings menu" : "");
+    std::printf("native: graphics %s: widescreen %d, msaa %d, fps %d, resolution %d\n",
+                port_settings_is_original(cfg) ? "Original N64" : "extras", cfg->widescreen, cfg->msaa, cfg->fps,
+                cfg->resolution);
     std::fflush(stdout);
     return port_gaddr(h->block);
 }

@@ -27,6 +27,13 @@ bool is(const char* a, const char* b) {
     return strcasecmp(a, b) == 0;
 }
 
+/* the Graphics page's fields (the presets touch them all: the file takes the values now shown) */
+const char* const kGraphicsFields[] = { "graphics.original", "graphics.clip", "graphics.shade", "graphics.filter",
+                                        "graphics.clear", "graphics.widescreen", "graphics.hud_edges",
+                                        "graphics.resolution", "graphics.scale_filter", "graphics.msaa", "graphics.fps" };
+
+enum { ACT_PLAYER_RESET, ACT_ORIGINAL, ACT_DEFAULTS };
+
 } // namespace
 
 /* one menu row */
@@ -40,7 +47,7 @@ struct SettingsMenu::Item {
     int lo = 0, hi = 0, step = 1;
     bool restart = false, live = false;
     std::function<std::string(int)> fmt;
-    int player = 0, action = 0; /* BIND / PADS / ACTION */
+    int player = 0, action = 0; /* BIND / PADS / ACTION (action: ACT_*) */
 };
 
 void SettingsMenu::toggle() {
@@ -96,8 +103,21 @@ void SettingsMenu::build(std::vector<Item>& v) {
         v.push_back(it);
         return &v.back();
     };
+    auto act = [&](const char* label, int action, const char* note) {
+        Item it;
+        it.kind = Item::ACTION;
+        it.label = label;
+        it.action = action;
+        it.note = note;
+        v.push_back(it);
+    };
     switch (mPage) {
         case 0:
+            /* the presets first: one press from the menu's first row (a gamepad: Select + Start, A) */
+            act(port_settings_is_original(s) ? "Original N64 look  (active)" : "Original N64 look", ACT_ORIGINAL,
+                "Enter: 4:3, no anti-aliasing, 30 fps, the N64's clipping / shading / filter. Rows below stay settable.");
+            act("Enhanced defaults", ACT_DEFAULTS,
+                "Enter: this page's defaults: widescreen, 4x MSAA, 60 fps (interpolated), the N64's shading / filter.");
             en("Clipping", "graphics.clip", &s->gfx_clip, { "GPU (depth clamp)", "F3DEX (N64)" }, true,
                "The near / side planes: the RSP's clipper, or the GPU's.");
             en("Shading", "graphics.shade", &s->gfx_shade, { "N64 (screen linear)", "Perspective" }, true,
@@ -194,6 +214,7 @@ void SettingsMenu::build(std::vector<Item>& v) {
             it.kind = Item::ACTION;
             it.label = "Reset this controller to defaults";
             it.player = n;
+            it.action = ACT_PLAYER_RESET;
             v.push_back(it);
             break;
         }
@@ -245,7 +266,29 @@ void SettingsMenu::change(Item& it, int dir) {
     } else {
         return;
     }
+    if (s->original && it.field != nullptr && std::strncmp(it.field, "graphics.", 9) == 0) {
+        /* [graphics] original = 1 would put the preset back over this value at the next start */
+        s->original = 0;
+        port_settings_touch("graphics.original");
+    }
     saved(it.field, it.restart);
+}
+
+void SettingsMenu::preset(bool original) {
+    PortSettings* s = port_settings();
+    int restart = 0;
+    const int n = original ? port_settings_original(s, &restart) : port_settings_graphics_defaults(s, &restart);
+    s->original = 0; /* the values themselves are saved: each stays settable */
+    for (const char* f : kGraphicsFields) {
+        port_settings_touch(f);
+    }
+    saved(nullptr, false);
+    const std::string what = original ? "Original N64 look" : "Enhanced defaults";
+    if (n == 0) {
+        mStatus = what + ": already set; " + mStatus;
+    } else {
+        mStatus = what + (restart ? " (some rows: after a restart); " : "; ") + mStatus;
+    }
 }
 
 void SettingsMenu::activate(Item& it, bool add) {
@@ -257,6 +300,8 @@ void SettingsMenu::activate(Item& it, bool add) {
         for (int i = 0; i < PORT_MAX_GAMEPADS; i++) {
             mCapPrev[i] = *port_input_gamepad(i);
         }
+    } else if (it.kind == Item::ACTION && it.action != ACT_PLAYER_RESET) {
+        preset(it.action == ACT_ORIGINAL);
     } else if (it.kind == Item::ACTION) {
         port_settings_player_defaults(&port_settings()->player[it.player], it.player);
         saved(nullptr, false);

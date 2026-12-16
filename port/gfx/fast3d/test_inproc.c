@@ -22,6 +22,7 @@
 
 #include "../dlump.h"
 #include "port_fast3d.h"
+#include "../../settings.h"
 
 #define MAXMAP 4096
 static struct { unsigned long a, b; } sMaps[MAXMAP];
@@ -172,6 +173,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: test_inproc a.dlmp [b.dlmp ...]\n");
         return 2;
     }
+    /* the goldens are the N64's picture: the Original N64 preset, not the extras the defaults turn on */
+    port_settings_original(port_settings(), NULL);
     if (port_fast3d_init(320, 240) != 0) {
         return 1;
     }

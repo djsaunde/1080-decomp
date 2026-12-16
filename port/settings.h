@@ -1,9 +1,12 @@
 /* port/settings.h: the PC port's settings file (PC port plan M7, section 27).
  *
  * One struct (PortSettings), loaded from an INI file and saved back by the in-game settings menu
- * (port/gfx/fast3d/settings_menu.h, F1). Faithful by default: with no file every value is today's
- * behaviour, and every extra is off. The PORT_* environment variables still override the file (they are
- * applied after it; port_settings_env_overridden() names them, and the file keeps its own value).
+ * (port/gfx/fast3d/settings_menu.h, F1). The N64's own rendering choices (clip, shade, filter, clear) default to
+ * the N64's; since 2026-12-16 the plan-28 extras default ON: widescreen = 1, msaa = 4, fps = 60 (settings version 2).
+ * The "Original N64" preset (port_settings_original: the menu's Graphics page, [graphics] original = 1, or
+ * PORT_ORIGINAL=1) puts back the faithful look: 4:3, no MSAA, 30 fps. Every faithfulness check (goldens, n64ref,
+ * state.log comparisons) runs with PORT_ORIGINAL=1. The PORT_* environment variables still override the file (they
+ * are applied after it; port_settings_env_overridden() names them, and the file keeps its own value).
  *
  * Location: $PORT_SETTINGS if set (play.sh sets <run dir>/1080.ini, next to 1080.sram), else 1080.ini in
  * the current directory. Windows: the host passes its own path (next to the exe, or %APPDATA%) through
@@ -11,9 +14,11 @@
  *
  * Format (written by port_settings_save; unknown keys are kept by nobody: they are ignored on load):
  *
+ *   [settings]          version = 2 (1 or absent with the game's header: written before the extras were on by
+ *                       default, see port_settings_load)
  *   [graphics]          clip = 1, shade = n64|persp, filter = n64|linear|nearest, clear = 0,
- *                       widescreen = 0, hud_edges = 1, resolution = 0, msaa = 1, fps = 30, scale_filter = 1
- *                       (the rendering extras, plan 28)
+ *                       widescreen = 1, hud_edges = 1, resolution = 0, msaa = 4, fps = 60, scale_filter = 1
+ *                       (the rendering extras, plan 28), original = 0 (1: the Original N64 preset over them)
  *   [window]            scale = 3, vsync = 0, fullscreen = 0
  *   [audio]             latency_ms = 80, mute = 0, volume = 100
  *   [debug]             perf = 0
@@ -69,17 +74,21 @@ typedef struct PortSettings {
     int gfx_shade;  /* 0 n64 (screen-space linear, default), 1 persp */
     int gfx_filter; /* 0 n64 (3-point, default), 1 linear, 2 nearest */
     int gfx_clear;  /* 0: the N64 framebuffers persist (default); 1: clear each frame */
-    /* [graphics]: the rendering extras (plan 28; all off by default, read every frame by the native renderer) */
-    int widescreen;   /* 0: the 4:3 picture letterboxed (default); 1: fill the window's aspect (Hor+ field of view,
-                       * 2D screens pillarboxed) (PORT_WIDESCREEN) */
+    /* [graphics]: the rendering extras (plan 28; on by default since settings version 2, read every frame by the
+     * native renderer) */
+    int widescreen;   /* 0: the 4:3 picture letterboxed (N64); 1 (default): fill the window's aspect (Hor+ field of
+                       * view, 2D screens pillarboxed) (PORT_WIDESCREEN) */
     int hud_edges;    /* widescreen: 1 = HUD panels at the screen's left / right edge move to the window's edges
                        * (default); 0 = all 2D stays in the centred 4:3 (PORT_HUD_EDGES) */
     int resolution;   /* internal resolution: 0 = the window's (default), N = N x 240 lines (1 = the N64's), scaled
                        * to the window (PORT_INTERNAL_RES) */
-    int msaa;         /* 1 (default: off), 2, 4, 8 samples (PORT_MSAA) */
-    int fps;          /* 30 (default: one frame per game step); 60, 120, 144 ... = frames presented per second, the
-                       * ones between two 30 Hz steps interpolated (the game still steps at 30 Hz) (PORT_FPS) */
+    int msaa;         /* 1 (off: N64), 2, 4 (default), 8 samples (PORT_MSAA) */
+    int fps;          /* 30 (N64: one frame per game step); 60 (default), 120, 144 ... = frames presented per second,
+                       * the ones between two 30 Hz steps interpolated (the game still steps at 30 Hz) (PORT_FPS) */
     int scale_filter; /* resolution != window: 1 = linear (default), 0 = nearest (PORT_SCALE_FILTER) */
+    int original;     /* 1: the Original N64 preset (port_settings_original) over the graphics values above, at load
+                       * (PORT_ORIGINAL; the PORT_* of a single value still wins). The menu clears it when one of them
+                       * is changed. Default 0 */
     /* [window] */
     int scale;      /* window = scale x 320x240: 3 (PORT_NATIVE_SCALE) */
     int vsync;      /* 0 (PORT_NATIVE_VSYNC) */
@@ -97,12 +106,28 @@ typedef struct PortSettings {
     PortPlayerInput player[PORT_SETTINGS_PLAYERS];
 } PortSettings;
 
+/* the settings file's format version: 2 = the extras on by default (2026-12-16) */
+#define PORT_SETTINGS_VERSION 2
+
 /* the process's settings (defaults until port_settings_load) */
 PortSettings* port_settings(void);
 void port_settings_defaults(PortSettings* s);
 void port_settings_player_defaults(PortPlayerInput* p, int player);
+/* the Original N64 preset: the graphics values the N64 shows (F3DEX clipper, N64 shading and 3-point filter, the
+ * framebuffers kept, 4:3, no MSAA, 30 fps). The internal resolution, the HUD placement and the scaling filter are
+ * left as they are (at 4:3 and 30 fps they do not change the N64 picture's content). Returns the number of values
+ * changed; *restart (may be NULL) is set if one of them applies only after a restart. */
+int port_settings_original(PortSettings* s, int* restart);
+/* the graphics page back to the defaults (the extras on). Same returns. */
+int port_settings_graphics_defaults(PortSettings* s, int* restart);
+/* 1 if every Original N64 value is in effect */
+int port_settings_is_original(const PortSettings* s);
 /* defaults, then the file (path NULL: port_settings_default_path()), then the PORT_* environment.
- * Returns 1 if the file was read. The path is remembered for port_settings_save(s, NULL). */
+ * Returns 1 if the file was read. The path is remembered for port_settings_save(s, NULL).
+ * Migration: a file the game wrote before version 2 (its header comment, no [settings] version) holds every key,
+ * the extras at their old off values whether or not the player chose them; there widescreen = 0, msaa = 1 and
+ * fps = 30 are read as "unset" and take the new defaults. Any other value (fps = 120, msaa = 2, ...), and every
+ * value of a hand-written file (no header) or of a version-2 file, is kept. */
 int port_settings_load(PortSettings* s, const char* path);
 /* write the file (NULL: the loaded path). Fields the environment overrides keep the file's value unless
  * the menu changed them (port_settings_touch). Returns 1 on success. */

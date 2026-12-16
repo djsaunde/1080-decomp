@@ -286,6 +286,11 @@ static void test_file(const char* dir) {
     remove(path);
     unsetenv("PORT_GFX_FILTER");
     unsetenv("PORT_NATIVE_SCALE");
+    /* the gate runs with PORT_ORIGINAL=1 (the faithful configuration): these checks are of the file itself */
+    unsetenv("PORT_ORIGINAL");
+    unsetenv("PORT_FPS");
+    unsetenv("PORT_MSAA");
+    unsetenv("PORT_WIDESCREEN");
     CHECK(port_settings_load(&a, path) == 0, "no file");
     port_settings_defaults(&b);
     CHECK(memcmp(&a, &b, sizeof(a)) == 0, "no file = defaults");
@@ -319,6 +324,60 @@ static void test_file(const char* dir) {
     port_settings_load(&b, path);
     CHECK(b.gfx_filter == 2 && b.vsync == 1 && b.player[1].enabled == 1 && b.player[1].pads[0] == '\0' &&
           strcmp(b.player[1].key[PIA_START], "Return") == 0, "hand-written file");
+    /* 2026-12-16 (settings version 2): the extras on by default; the Original N64 preset */
+    port_settings_defaults(&a);
+    CHECK(a.widescreen == 1 && a.msaa == 4 && a.fps == 60 && a.original == 0 && !port_settings_is_original(&a),
+          "defaults: the extras on");
+    CHECK(port_settings_original(&a, NULL) == 3 && port_settings_is_original(&a) && a.widescreen == 0 &&
+          a.msaa == 1 && a.fps == 30, "original preset");
+    CHECK(port_settings_graphics_defaults(&a, NULL) == 3 && a.widescreen == 1 && a.msaa == 4 && a.fps == 60,
+          "graphics defaults");
+    /* a hand-written file (no header) keeps its old-default values */
+    f = fopen(path, "w");
+    fprintf(f, "[graphics]\nwidescreen = 0\nmsaa = 1\nfps = 30\n");
+    fclose(f);
+    port_settings_load(&b, path);
+    CHECK(b.widescreen == 0 && b.msaa == 1 && b.fps == 30, "hand-written old values kept");
+    /* a file the game wrote before version 2: the old defaults migrate, other values stay */
+    f = fopen(path, "w");
+    fprintf(f, "# 1080 Snowboarding PC port settings (port/settings.h). Written by the settings menu (F1).\n"
+               "[graphics]\nfilter = linear\nwidescreen = 0\nmsaa = 1\nfps = 120\n");
+    fclose(f);
+    port_settings_load(&b, path);
+    CHECK(b.widescreen == 1 && b.msaa == 4 && b.fps == 120 && b.gfx_filter == 1, "v1 migration: ws %d msaa %d fps %d",
+          b.widescreen, b.msaa, b.fps);
+    /* saved: version 2, so a deliberate 4:3 / 30 fps survives the next load */
+    b.widescreen = 0;
+    b.fps = 30;
+    port_settings_save(&b, path);
+    port_settings_load(&a, path);
+    CHECK(a.widescreen == 0 && a.fps == 30 && a.msaa == 4, "v2 file kept: ws %d fps %d", a.widescreen, a.fps);
+    /* [graphics] original = 1 puts the preset over the file's values; PORT_ORIGINAL=1 too, not saved */
+    f = fopen(path, "w");
+    fprintf(f, "[graphics]\noriginal = 1\nfps = 120\nfilter = nearest\n");
+    fclose(f);
+    port_settings_load(&b, path);
+    CHECK(port_settings_is_original(&b) && b.original == 1, "file original = 1");
+    CHECK(port_settings_env_overridden("graphics.fps") == NULL, "file original: no env");
+    remove(path);
+    setenv("PORT_ORIGINAL", "1", 1);
+    port_settings_load(&b, path);
+    CHECK(port_settings_is_original(&b), "PORT_ORIGINAL=1: original");
+    CHECK(port_settings_env_overridden("graphics.msaa") != NULL &&
+              strcmp(port_settings_env_overridden("graphics.msaa"), "PORT_ORIGINAL") == 0,
+          "PORT_ORIGINAL names itself");
+    setenv("PORT_FPS", "60", 1);
+    port_settings_load(&b, path);
+    CHECK(b.fps == 60 && b.widescreen == 0, "PORT_FPS wins over PORT_ORIGINAL");
+    unsetenv("PORT_FPS");
+    port_settings_save(&b, path);
+    unsetenv("PORT_ORIGINAL");
+    port_settings_load(&b, path);
+    CHECK(b.widescreen == 1 && b.msaa == 4 && b.fps == 60 && b.original == 0, "PORT_ORIGINAL not saved");
+    setenv("PORT_ORIGINAL", "0", 1);
+    port_settings_load(&b, path);
+    CHECK(b.fps == 60 && port_settings_env_overridden("graphics.fps") == NULL, "PORT_ORIGINAL=0");
+    unsetenv("PORT_ORIGINAL");
     remove(path);
 }
 

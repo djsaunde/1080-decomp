@@ -123,7 +123,7 @@ $(OBJ)/f3dreplay.o: f3dreplay.cpp egl_window.h ../dlump.h ../replay/egl_png.h $(
 	$(XX) -Wall -Wextra -Wno-unused-parameter -c $< -o $@
 $(OBJ)/port_fast3d.o: port_fast3d.cpp port_fast3d.h egl_window.h ../replay/egl_png.h ../../settings.h $(SHIM_H) | $(OBJ)
 	$(XX) -Wall -Wextra -Wno-unused-parameter -c $< -o $@
-$(OBJ)/test_inproc.o: test_inproc.c port_fast3d.h ../dlump.h | $(OBJ)
+$(OBJ)/test_inproc.o: test_inproc.c port_fast3d.h ../dlump.h ../../settings.h | $(OBJ)
 	$(CC) -std=gnu99 -O2 -Wall -Wextra -c $< -o $@
 $(OBJ)/egl_png.o: ../replay/egl_png.c ../replay/egl_png.h | $(OBJ)
 	$(CC) -std=gnu99 -O2 -Wall -Wextra $(GLES_DEFS) $(GLES_INC) -I$(GL_DEV)/usr/include -c $< -o $@
