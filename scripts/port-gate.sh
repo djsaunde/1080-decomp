@@ -56,6 +56,11 @@
 #              a synthetic .sra loads, damaged primaries are restored from the mirrors
 #   abi        port/tools/abi-scan.py (DWARF call sites vs definitions) against
 #              port/tools/abi-baseline.tsv: no new float / int / double / struct-return mismatch
+#   extras     (2026-12-16: the extras widescreen / MSAA 4 / 60 fps became the defaults) the native 64-bit game
+#              (-DPORT_NATIVE=ON, a hidden X11 window) through port/host/time_attack.input and the first 2400 steps of
+#              vs2p.input twice: PORT_ORIGINAL=1 and the new defaults (no settings file).  Both rc 0, the defaults run
+#              presenting interpolated frames, and the state.logs equal (the extras never touch the game).  SKIP
+#              without $DISPLAY or tools/lus (PORT_GATE_EXTRAS=0 skips it)
 #   icall      (plan 21.12) what abi-scan cannot see: indirect calls (vtable slots, callback tables), cast calls,
 #              by-value structs fed other classes (the reverb ring halves, 15.11), &param home-slot reads and scalar
 #              type punning.  A GCC plugin (port/tools/icall/callscan.cc; headers via setup-plugin-dev.sh) gives
@@ -66,6 +71,8 @@
 # --regen             keep the regenerated port/gen + sourcemap (default: restore, report stale)
 #                     and rebuild from them before the checks
 # --update-baselines  rewrite the warning and ABI baselines from this run (review the diff!)
+# Every step runs in the Original N64 configuration (PORT_ORIGINAL=1, port/settings.h): the goldens, the
+# state.log / gfx comparisons and the n64ref references are of the N64's picture, never of the extras.
 # Env: LAND_WT (default: this repo), PORT_GATE_TMP (scratch, default $TMPDIR/port-gate-<wt>),
 #      PORT_GATE_FRAMES, PORT_GATE_JOBS (8).  ~2 minutes; never commits, never touches the ROM.
 set -uo pipefail
@@ -87,6 +94,9 @@ for a in "$@"; do case "$a" in
   --regen) REGEN=1 ;; --update-baselines) UPDATE=1 ;;
   *) echo "usage: LAND_WT=<wt> $0 [--regen] [--update-baselines]"; exit 99 ;; esac; done
 export PATH="$MONO/tools/build-venv/bin:$MONO/.venv/bin:$MONO/tools/cmake-venv/bin:$PATH"
+# the faithful configuration for every check (port/settings.h: the defaults turn the extras on since 2026-12-16);
+# only the extras step's second run leaves it out
+export PORT_ORIGINAL=1
 RUN32="$MONO/tools/i386-sysroot/run32"; TC="$MONO/tools/i386-sysroot/toolchain-i386.cmake"
 B="$LOG/build"; ROM="$WT/baserom.z64"
 cd "$WT" || exit 99
@@ -453,6 +463,56 @@ PY
     why="tests:$t; smoke rc $rc, $nf frames${stop:+ ($stop)}; $rr; $mm; $cmpr; gfx: $gfx; $rgfx; ${mgfx:-select gfx: not run}; $raud; $sk64; abi-scan --x64 (INFO): ${abi:-0}"
   else ok=0; fi
   [ $ok = 1 ] && line build64 PASS "$why" || line build64 FAIL "$why"
+fi
+
+# ---- extras (2026-12-16): the new defaults (widescreen, MSAA 4, 60 fps) next to the Original N64 configuration in
+# the native game: no crash, interpolated frames presented, the same state.log (the renderer never feeds the game)
+if [ "${PORT_GATE_EXTRAS:-1}" = 1 ]; then
+  start; NB="$LOG/native"; NX="$LOG/extras"; rm -rf "$NB" "$NX"; mkdir -p "$NX"; why=""; ok=1
+  LUSDIR="${LUS_TOOLS:-$MONO/tools/lus}"
+  if [ -z "${DISPLAY:-}" ] || [ ! -f "$LUSDIR/.complete" ]; then
+    line extras SKIP "no \$DISPLAY or no $LUSDIR (port/gfx/fast3d/setup-lus.sh)"
+  else
+    if ! cmake -S port -B "$NB" -G Ninja -DPORT_64=ON -DPORT_NATIVE=ON -DPORT_LINK=ON -DPORT_ROM="$ROM" -DPORT_LUS="$LUSDIR" \
+        >"$NX/configure.log" 2>&1; then why="configure failed: $(tail -1 "$NX/configure.log")"; ok=0
+    elif ! cmake --build "$NB" --target tenshoe -j"$JOBS" >"$NX/build.log" 2>&1; then
+      why="build: $(grep -m1 'error' "$NX/build.log" | cut -c1-100)"; ok=0; fi
+    if [ $ok = 1 ]; then
+      xrun() {  # xrun <name> <script> <frames> <original 1|0>
+        local d="$NX/$1"; mkdir -p "$d"
+        ( cd "$d" && if [ "$4" = 0 ]; then unset PORT_ORIGINAL; fi
+          PORT_NATIVE=1 PORT_NATIVE_HIDDEN=1 PORT_NATIVE_MUTE=1 PORT_SETTINGS="$d/1080.ini" timeout 600 "$NB/tenshoe" \
+            --rom "$ROM" --sram "$d/1080.sram" --input "$WT/port/host/$2" --frames "$3" --trace "$d/state.log" \
+            >"$d/out.log" 2>&1 ) || { why="$why $1 rc $?"; ok=0; }
+      }
+      for sc in time_attack:2100 vs2p:2400; do
+        xrun "${sc%%:*}-orig" "${sc%%:*}.input" "${sc#*:}" 1
+        xrun "${sc%%:*}-def" "${sc%%:*}.input" "${sc#*:}" 0
+        grep -q 'graphics Original N64' "$NX/${sc%%:*}-orig/out.log" || { why="$why ${sc%%:*}: original not in effect"; ok=0; }
+        grep -q 'graphics extras: widescreen 1, msaa 4, fps 60' "$NX/${sc%%:*}-def/out.log" || { why="$why ${sc%%:*}: defaults not the extras"; ok=0; }
+      done
+      cmpx=$(python3 - "$NX" <<'PY'
+import re, sys
+out = []; bad = 0
+for s in ('time_attack', 'vs2p'):
+    def rows(p):
+        try: return [re.sub(r'/-?\d+(?= |$)', '', re.sub(r' vi=\d+', '', l.rstrip('\n'))) for l in open(p, errors='replace')]
+        except OSError: return None
+    a, b = rows('%s/%s-orig/state.log' % (sys.argv[1], s)), rows('%s/%s-def/state.log' % (sys.argv[1], s))
+    m = re.search(r'(\d+) frames presented, (\d+) interpolated', open('%s/%s-def/out.log' % (sys.argv[1], s), errors='replace').read())
+    if a is None or b is None: out.append('%s: no state.log' % s); bad += 1; continue
+    d = next((i for i, (u, v) in enumerate(zip(a, b)) if u != v), None)
+    same = d is None and len(a) == len(b)
+    bad += (not same) + (m is None or int(m.group(2)) == 0)
+    out.append('%s %d steps %s, %s interpolated' % (s, len(a) - 1, 'state.log equal' if same else
+               'state.log DIFFERS at line %s' % d, m.group(2) if m else 'NO'))
+print('; '.join(out)); sys.exit(1 if bad else 0)
+PY
+) || ok=0
+      why="$cmpx$why"
+    fi
+    [ $ok = 1 ] && line extras PASS "Original N64 vs defaults (widescreen, MSAA 4, 60 fps): $why" || line extras FAIL "$why"
+  fi
 fi
 
 # ---- saves (plan 20): the SRAM file is the N64 image (port/include/port_backup.h).  test_backup's unit

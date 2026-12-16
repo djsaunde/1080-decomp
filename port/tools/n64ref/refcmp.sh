@@ -37,7 +37,10 @@ IN=()
 [ -n "$INPUT" ] && IN=(--input "$(cd "$(dirname "$INPUT")" && pwd)/$(basename "$INPUT")")
 PL="$MONO/tools/pulse-dev/root/usr/lib/x86_64-linux-gnu"
 echo "refcmp: port (native) $N steps ${INPUT:+, $INPUT}"
+# the N64's picture: the Original N64 preset (port/settings.h; the defaults turn widescreen / MSAA / 60 fps on), no
+# settings file of the player's
 (cd "$OUT/port" && DISPLAY=${DISPLAY:-:0} LD_LIBRARY_PATH="$PL:$PL/pulseaudio" PORT_NATIVE=1 PORT_NATIVE_MUTE=1 \
+    PORT_ORIGINAL=1 PORT_SETTINGS="$OUT/port/1080.ini" \
     PORT_NATIVE_SCALE=1 PORT_NATIVE_PNG="$OUT/port" PORT_NATIVE_PNG_STEPS="$STEPS" \
     timeout 550 "$BUILD/tenshoe" --rom "$ROM" --frames "$N" "${IN[@]}" >run.log 2>&1)
 echo "refcmp: port exit $? ($(tail -1 "$OUT/port/run.log"))"

@@ -47,7 +47,8 @@ STEPS=300,450,1000,1500,1900
 run() { # name exe env...
     local d="$OUT/run-$1" exe="$2"; shift 2
     rm -rf "$d"; mkdir -p "$d/png"
-    (cd "$d" && env "$@" LIBGL_ALWAYS_SOFTWARE=1 PORT_NATIVE=1 PORT_NATIVE_MUTE=1 PORT_NATIVE_PNG="$d/png" \
+    # PORT_ORIGINAL=1: the comparisons are of the N64's picture (the defaults turn the extras on; ORIG=0 runs those)
+    (cd "$d" && env PORT_ORIGINAL="${ORIG:-1}" "$@" LIBGL_ALWAYS_SOFTWARE=1 PORT_NATIVE=1 PORT_NATIVE_MUTE=1 PORT_NATIVE_PNG="$d/png" \
         PORT_NATIVE_PNG_STEPS="${PNGSTEPS:-$STEPS}" timeout 600 "$exe" --rom "$ROM" --sram "$d/1080.sram" \
         --frames "$FRAMES" --trace "$d/state.log" > "$d/out.log" 2>&1) || { echo "run $1 failed:"; tail -5 "$d/out.log"; }
 }
