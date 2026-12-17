@@ -1061,9 +1061,10 @@ bool build_interp(float alpha) {
         lv.push_back({ e.first, maxd, std::move(out) });
     }
     /* a buffer that moved far more than the step's typical one is a respawn, not motion: the pooled 4-vertex
-     * quads of the snow spray / trails are rewritten elsewhere (2026-12-16 audit: 478 .. 1480 units against the
-     * riders' bodies' <= ~40), and lerping them drew long streaks from the old place to the new. Snapped: above
-     * 2000, or above max(256, 6 x the median of the step's moved buffers) */
+     * quads of the snow spray / trails are rewritten elsewhere (2026-12-16 audit: 478 .. 1480 units; a rider's
+     * body buffers move up to ~200 a step at 92 km/h, so ~260 at the top speed), and lerping them drew long streaks
+     * from the old place to the new. Snapped: above 2000, or above max(400, 6 x the median of the step's moved
+     * buffers) */
     int typical = 0;
     if (!lv.empty()) {
         std::vector<int> m;
@@ -1074,7 +1075,7 @@ bool build_interp(float alpha) {
         std::nth_element(m.begin(), m.begin() + (long)(m.size() / 2), m.end());
         typical = m[m.size() / 2];
     }
-    const int limit = std::min(2000, std::max(256, 6 * typical));
+    const int limit = std::min(2000, std::max(400, 6 * typical));
     I.vtxStore.reserve(lv.size());
     for (Lerped& l : lv) {
         if (I.logAll && alpha == 0.5f) {
