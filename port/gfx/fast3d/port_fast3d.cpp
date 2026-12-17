@@ -930,6 +930,15 @@ bool build_interp(float alpha) {
             }
             const std::vector<uint32_t>& P = pit->second;
             const size_t m = P.size(), n = C.size();
+            if (kv.first & 1) {
+                /* the projection x view (G_MTX_PROJECTION): by ordinal; a camera only snaps with the whole frame
+                 * (detect_cut). Left unpaired it was drawn as the step under lerped world-space riders (View Replay's
+                 * close cameras, race_crystal_lake 6309: the rider drawn twice its size) */
+                for (size_t j = 0; j < n && j < m; j++) {
+                    pairOf[C[j]] = P[j];
+                }
+                continue;
+            }
             const float inf = 1e30f;
             std::vector<float> dp((m + 1) * (n + 1), inf);
             std::vector<uint8_t> how((m + 1) * (n + 1), 0); /* 1 pair, 2 skip prev, 3 skip cur */
@@ -1131,6 +1140,12 @@ void rect_hook(const void* cmd, int32_t* ulx, int32_t* uly, int32_t* lrx, int32_
     *ulx += p.shift;
     *lrx += p.shift;
     *stretch = p.stretch;
+}
+
+/* the host draws the step again (in-between frames, then the step at alpha 1): native_host.cpp frames_per_step() > 1 */
+bool redraws_step() {
+    const int fps = port_settings()->fps;
+    return fps > 30 && lround(fps / 30.0) > 1;
 }
 
 /* the settings that shape a frame (plan 27): the viewport, the render size (internal resolution), MSAA,
@@ -1384,7 +1399,12 @@ bool port_fast3d_step(uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh, LiveFb
             s->gfx->ReadbackRequestDepthGrid();
         }
         s->gfx->StartFrame();
+        /* high fps (patch 0025): the step's frame is drawn again after its in-between frames (port_fast3d_redraw at
+         * alpha 1); only that last drawing stores the persistent colour images, so every drawing of the step starts
+         * from what the game's previous use of the colour image left, as the 30 fps frame does */
+        gfx_set_persistent_color_store(!redraws_step());
         s->gfx->Run((Gfx*)root, noReplacements);
+        gfx_set_persistent_color_store(true);
         finish_view(*s, vx, vy, vw, vh);
         N.lastRoot = root;
         N.lastZimg = (uint32_t)(uintptr_t)s->gfx->mRdp->z_buf_address & 0xFFFFFF;
@@ -1437,7 +1457,9 @@ bool port_fast3d_redraw(uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh, floa
         *interpolated = true;
     }
     s->gfx->StartFrame();
+    gfx_set_persistent_color_store(alpha >= 1.0f); /* the step's last drawing (patch 0025) */
     s->gfx->Run((Gfx*)N.lastRoot, lerp ? I.mtxRep : noReplacements);
+    gfx_set_persistent_color_store(true);
     gfx_set_vertex_replacements(nullptr);
     I.alpha = 1.0f;
     finish_view(*s, vx, vy, vw, vh);

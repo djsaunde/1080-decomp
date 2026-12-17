@@ -1,0 +1,67 @@
+From 866b81f426240720be05714a0ee6d3c3cdf10fd1 Mon Sep 17 00:00:00 2001
+From: djsaunde <djsaunde@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:42:57 -0500
+Subject: [PATCH] fast: gfx_set_persistent_color_store: a redrawn frame loads
+ the persistent colour images without storing
+
+A port that draws one game frame several times (the 1080 port's high-fps in-between frames) stored each drawing
+back into the frame's persistent colour image, so the next drawing of the same frame loaded the one before it
+instead of what the game's previous use of the colour image left: a pixel the frame leaves undrawn (the F3DEX
+near clip) showed the frame itself or an in-between frame. With gfx_set_persistent_color_store(false) Run() loads
+the images and does not write them back; the port stores only the frame's last drawing.
+---
+ include/fast/interpreter.h | 5 +++++
+ src/fast/interpreter.cpp   | 7 +++++++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/include/fast/interpreter.h b/include/fast/interpreter.h
+index 28b5c37..6c3634e 100644
+--- a/include/fast/interpreter.h
++++ b/include/fast/interpreter.h
+@@ -537,6 +537,10 @@ class Interpreter {
+     void PersistentColorSelect(const void* address);
+     void PersistentColorStore();
+     bool mPersistentColor = false;
++    // gfx_set_persistent_color_store(false): a frame loads the images but does not write them back. A port that draws
++    // one game frame several times (high-fps in-between frames) stores only its last drawing, so every drawing of the
++    // frame starts from what the game's previous use of that colour image left, as the single drawing does
++    bool mPersistentColorStore = true;
+     const void* mPersistentColorCur = nullptr; // the frame's colour image while Run() draws into it
+     std::unordered_map<uintptr_t, PersistentColorImage> mPersistentColorImages;
+     int mPersistentColorResolveFb = -1; // MSAA: the frame resolved, the source of a store
+@@ -707,6 +711,7 @@ extern "C" void gfx_texture_cache_invalidate_range(const void* addr, size_t size
+ extern "C" void gfx_register_raw_address_range(const void* start, size_t size);
+ extern "C" void gfx_set_rsp_clipping(bool enabled);
+ extern "C" void gfx_set_persistent_color_images(bool enabled);
++extern "C" void gfx_set_persistent_color_store(bool enabled);
+ extern "C" void gfx_set_widescreen(bool enabled);
+ extern "C" void gfx_set_rect_hook(void (*hook)(const void* cmd, int32_t* ulx, int32_t* uly, int32_t* lrx, int32_t* lry,
+                                                bool* stretch));
+diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
+index d1361d4..585a9ac 100644
+--- a/src/fast/interpreter.cpp
++++ b/src/fast/interpreter.cpp
+@@ -3694,6 +3694,9 @@ void Interpreter::PersistentColorSelect(const void* address) {
+ }
+ 
+ void Interpreter::PersistentColorStore() {
++    if (!mPersistentColorStore) {
++        return;
++    }
+     int x, y, w, h, glY;
+     PersistentColorRegion(&x, &y, &w, &h, &glY);
+     PersistentColorImage& img = mPersistentColorImages[(uintptr_t)mPersistentColorCur];
+@@ -6496,6 +6499,10 @@ extern "C" void gfx_set_persistent_color_images(bool enabled) {
+     Fast::mInstance.lock().get()->mPersistentColor = enabled;
+ }
+ 
++extern "C" void gfx_set_persistent_color_store(bool enabled) {
++    Fast::mInstance.lock().get()->mPersistentColorStore = enabled;
++}
++
+ extern "C" void gfx_set_widescreen(bool enabled) {
+     Fast::mInstance.lock().get()->mWidescreen = enabled;
+ }
+-- 
+2.34.1
+
