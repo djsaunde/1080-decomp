@@ -1,0 +1,3 @@
+# port/tools/static-audit.py: shared statics the port may keep private, with the reason (source<TAB>why).
+# Only for a static whose every N64 reader the port never runs; anything the port runs must be bound instead.
+src/game_libs/game_libs_ncc_66A50.cpp	the stack canary at bootup Bss 0x3F310: its only reader, boot_checkStacks_00066AF0, returns at once under PORT (no thread stacks), and boot_halt_00066A50 (the boot thread's idle loop) never runs on the port
