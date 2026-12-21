@@ -15536,6 +15536,14 @@ int snd_CueQueueUpdate(int *a0) {
 //   v1-vs-v0 renumber + last-block beql. INCLUDE_ASM stays the build path.
 /* EXACT (agent-c run 122): the query callee is a baked in-unit jal (gl_ref_00045F04); each else arm's second command is 0x0602x000 (the NM had x004); s as int reuses v0; the function is int with no return, so v0 is live at the exit and the last guard's beqzl takes lw ra instead of the lui. */
 extern int gl_ref_00045F04();
+#ifdef PORT
+/* SndCueQueue.cue (s16 at +0x62) as the N64's byte read of +0x63: its low byte. The cue is a host-order s16
+ * on the port (snd_SoundObjRequestCue / snd_InitCueQueues store it), so +0x63 is its high byte there: the
+ * player-2 cue channels got IO 0 for every cue (found against the real game's audio command stream, plan 15.14) */
+#define PORT_CUE_LOW_BYTE(off) ((signed char)*(short *)(GL_BSS((off) - 1)))
+#else
+#define PORT_CUE_LOW_BYTE(off) (*(signed char *)(GL_BSS(off)))
+#endif
 int snd_SetPlayer2ChannelIO_3190C(void) {
     if (gl_ref_00045F04(GL_BSS(0x368))) {
         int s = *(unsigned short *)(GL_BSS(0x3C8));
@@ -15545,7 +15553,7 @@ int snd_SetPlayer2ChannelIO_3190C(void) {
         } else {
             CALL(AudioThread_QueueCmdS8)(0x06020004, (signed char)s);
             CALL(AudioThread_QueueCmdS8)(0x06020000,
-                             *(signed char *)(GL_BSS(0x3CB)));
+                             PORT_CUE_LOW_BYTE(0x3CB));
         }
     }
     if (gl_ref_00045F04(GL_BSS(0x3CC))) {
@@ -15556,7 +15564,7 @@ int snd_SetPlayer2ChannelIO_3190C(void) {
         } else {
             CALL(AudioThread_QueueCmdS8)(0x06020104, (signed char)s);
             CALL(AudioThread_QueueCmdS8)(0x06020100,
-                             *(signed char *)(GL_BSS(0x42F)));
+                             PORT_CUE_LOW_BYTE(0x42F));
         }
     }
     if (gl_ref_00045F04(&SND_CUEQ_AT_BASE(D_00000000).queue[2])) {
@@ -15567,7 +15575,7 @@ int snd_SetPlayer2ChannelIO_3190C(void) {
         } else {
             CALL(AudioThread_QueueCmdS8)(0x06020204, (signed char)s);
             CALL(AudioThread_QueueCmdS8)(0x06020200,
-                             *(signed char *)(GL_BSS(0x493)));
+                             PORT_CUE_LOW_BYTE(0x493));
         }
     }
 }

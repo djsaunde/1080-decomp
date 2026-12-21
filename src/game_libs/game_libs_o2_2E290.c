@@ -47,7 +47,13 @@
  * case 32 is now the `return 8` arm and still sets the table's upper bound. */
 int snd_SoundObjEventIndex(unsigned char *o) {
     unsigned char mask = 0xFF;
+#ifdef PORT /* o[0x31] is the low byte of SoundObj.eventType (u16 at +0x30, snd_SoundObjTriggerEvent stores it): on
+             * the little-endian host that is +0x30; +0x31 read its high byte, 0, so every event sound got index 0
+             * (race: a landing played IO 0x11 where the N64 plays 0x17; plan 15.14, against the real game) */
+    unsigned char sel = (unsigned char)*(unsigned short *)(o + 0x30);
+#else
     unsigned char sel = o[0x31];
+#endif
     do {
         switch (sel) {
         case 1:
