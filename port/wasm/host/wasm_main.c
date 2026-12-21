@@ -58,7 +58,21 @@ void port_wasm_exit(int code) {
                  port_posix_data_dir());
         port_posix_alert(msg);
     }
+#ifdef __ANDROID__
+    /* not exit(): the app's process lives on threads (hwui's render thread, SDL's) that still use libraries
+     * whose static destructors exit() runs: "FORTIFY: pthread_mutex_lock called on a destroyed mutex" aborts
+     * there, a crash that hides the reason. The streams are flushed, the log thread (android_main.c) is given
+     * time to write the last lines, and a deliberate quit (0) is not reported as a crash at the next start
+     * (TenshoeActivity's "running" marker, in the current directory). */
+    fflush(NULL);
+    if (code == 0) {
+        unlink("running");
+    }
+    usleep(300000);
+    _exit(code);
+#else
     exit(code);
+#endif
 }
 
 static void fpu_setup(void) {

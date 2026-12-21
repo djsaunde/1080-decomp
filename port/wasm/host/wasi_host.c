@@ -91,9 +91,16 @@ void port_wasi_init(int argc, char **argv, char **envp) {
     sFd[1] = 1;
     sFd[2] = 2;
     root = open("/", O_RDONLY | O_DIRECTORY);
+#ifdef O_PATH
+    if (root < 0) {
+        /* Android: SELinux denies apps reading "/" (rootfs), so open() fails with EACCES; an O_PATH descriptor
+         * needs no read permission and is all openat / fstatat / mkdirat need of the preopen */
+        root = open("/", O_PATH | O_DIRECTORY);
+    }
+#endif
     if (root < 0) {
         perror("wasi: open /");
-        exit(1);
+        port_wasm_exit(1);
     }
     sFd[3] = root; /* the one preopen: "/" */
     sArgc = argc;
