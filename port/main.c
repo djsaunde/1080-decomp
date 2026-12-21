@@ -366,12 +366,12 @@ static void fork_serve(void) {
 static void run(const Options *o, int headless) {
     const double stepSec = o->authentic ? 1001.0 / 30000.0 : 1.0 / 30.0;
     double last;
+    double acc = 0.0;
 
     if ((!headless || o->realtime) && port_live_warm != NULL) {
         port_live_warm(); /* the window's pre-warm (plan 39), before the clock below starts */
     }
     last = host_time_seconds();
-    double acc = 0.0;
 
     while (!done(o)) {
         if (!host_poll_events()) {
