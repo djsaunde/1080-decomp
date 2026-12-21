@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: djsaunde <djsaunde@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:53:41 -0500
+Subject: [PATCH] fast: F3DEX clipping: the RSP's plane order and fan pivot
+
+Patch 12 clipped against the planes near, -x, +x, -y, +y and drew the polygon
+as a fan around the last vertex of its list. With screen-space linear shading
+(patch 13) the fan's pivot decides the colours inside the polygon, and the
+N64's RDP command stream (1080: title demo 700 / 4382, Training 1474 / 1589,
+Trick Attack 2729; 52 clipped polygons) shows another rule: the RSP clips in
+the order near, +y, +x, -y, -x, and fans around the vertex where the polygon
+leaves the inside of the last plane that cut it. Every one of the 52 polygons
+follows it; a fixed list position, first or last, in any plane order, misses
+some.
+
+1080's Training: the slope in front of the camera was ~25 levels darker than
+on the N64 (steps 1466-1480, blurred score 9-11 -> 2.7-3.1).
+---
+ src/fast/interpreter.cpp | 40 +++++++++++++++++++++++++++++-----------
+ 1 file changed, 29 insertions(+), 11 deletions(-)
+
+diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
+index 585a9ac..4b11cf0 100644
+--- a/src/fast/interpreter.cpp
++++ b/src/fast/interpreter.cpp
+@@ -2046,14 +2046,16 @@ bool Interpreter::RectInsideTexture(struct LoadedVertex* const v_arr[3], uint32_
+ }
+ 
+ // Clips a triangle the way the F3DEX microcodes do: in clip space, against the near plane (z = -w) and the four
+-// side planes at the clip ratio (x, y = +-ratio * w); there is no far plane. A new vertex takes the position, texture
+-// coordinates and colour of its edge at the crossing, linearly in clip space; its fog factor is computed again from
+-// its own z / w, as for a loaded vertex. Returns the polygon's vertex count (0 if nothing is left) in out[].
++// side planes at the clip ratio (x, y = +-ratio * w); there is no far plane. The planes go in the RSP's order: near,
++// +y, +x, -y, -x. A new vertex takes the position, texture coordinates and colour of its edge at the crossing,
++// linearly in clip space; its fog factor is computed again from its own z / w, as for a loaded vertex. Returns the
++// polygon's vertex count (0 if nothing is left) in out[], the fan's pivot first.
+ int Interpreter::ClipPolygon(const LoadedVertex* const in[3], LoadedVertex* buf, const LoadedVertex** out) {
+     const LoadedVertex* poly[2][10];
+     int n = 3;
+     int cur = 0;
+     int used = 0;
++    const LoadedVertex* pivot = nullptr;
+     const float r = (float)mClipRatio;
+     for (int i = 0; i < 3; i++) {
+         poly[0][i] = in[i];
+@@ -2064,18 +2066,19 @@ int Interpreter::ClipPolygon(const LoadedVertex* const in[3], LoadedVertex* buf,
+                 case 0:
+                     return v->z + v->w; // near
+                 case 1:
+-                    return r * v->w + v->x;
++                    return r * v->w - v->y; // +y
+                 case 2:
+-                    return r * v->w - v->x;
++                    return r * v->w - v->x; // +x
+                 case 3:
+-                    return r * v->w + v->y;
++                    return r * v->w + v->y; // -y
+                 default:
+-                    return r * v->w - v->y;
++                    return r * v->w + v->x; // -x
+             }
+         };
+         const LoadedVertex** src = poly[cur];
+         const LoadedVertex** dst = poly[cur ^ 1];
+         int m = 0;
++        const LoadedVertex* exit_v = nullptr; // the crossing where the polygon leaves this plane's side
+         for (int i = 0; i < n; i++) {
+             const LoadedVertex* a = src[i];
+             const LoadedVertex* b = src[(i + 1) % n];
+@@ -2102,6 +2105,9 @@ int Interpreter::ClipPolygon(const LoadedVertex* const in[3], LoadedVertex* buf,
+                 }
+                 c->clip_rej = 0;
+                 dst[m++] = c;
++                if (da >= 0) {
++                    exit_v = c;
++                }
+             }
+             if (m >= 10) {
+                 break;
+@@ -2112,12 +2118,24 @@ int Interpreter::ClipPolygon(const LoadedVertex* const in[3], LoadedVertex* buf,
+         if (n < 3) {
+             return 0;
+         }
++        if (exit_v != nullptr) {
++            pivot = exit_v;
++        }
++    }
++    // The RSP draws the clipped polygon as a fan. With screen-space linear shading the pivot matters (each fan
++    // triangle interpolates only its own corners). F3DEX's pivot is the vertex where the polygon leaves the inside
++    // of the last plane that cut it (planes in the order above): every clipped polygon of 1080's RDP command
++    // streams at 5 steps (title demo, Training, Trick Attack; 52 polygons) is fanned that way, while a fixed
++    // position in the list (first or last, in any plane order) misses some; the wrong pivot left Training's
++    // near slope ~25 levels too dark.
++    int k = n - 1;
++    for (int i = 0; i < n; i++) {
++        if (poly[cur][i] == pivot) {
++            k = i;
++        }
+     }
+-    // The RSP draws the clipped polygon as a fan around its last vertex. With screen-space linear shading the
+-    // pivot matters (each fan triangle interpolates only its own corners); the first vertex as pivot measured
+-    // up to 16 levels off the N64 on 1080's near-camera slopes (title demo 4372-4391), the last one matches.
+     for (int i = 0; i < n; i++) {
+-        out[i] = poly[cur][(i + n - 1) % n];
++        out[i] = poly[cur][(k + i) % n];
+     }
+     return n;
+ }
