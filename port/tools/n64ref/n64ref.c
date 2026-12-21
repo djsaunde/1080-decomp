@@ -26,6 +26,8 @@
  *   --dump-ram LIST       write ram_vNNNNNN.bin (big-endian RDRAM) at these VIs
  *   --save-state LIST     write a Project64 save state state_vNNNNNN.pj (uncompressed) at these VIs: the
  *                         sound-effect reference (port/audio/tools/usf/n64state2usf.py makes a USF of it, plan 15.14)
+ *   --audio-out FILE      the game's audio: every AI buffer (osAiSetNextBuffer) appended to FILE, a 16-bit stereo
+ *                         WAV at the AI rate, and each buffer's frame count to FILE.len (n64ref_audio.so, plan 15.14)
  *   --scan                print RDRAM words that count like frameCount (VIs 600 / 700 / 800)
  *   --log-steps           print "S step vi origin" whenever the step changes (steps.txt in DIR; origin =
  *                         VI_ORIGIN, the framebuffer scanned out)
@@ -538,7 +540,7 @@ static void set_int(m64p_handle s, const char *k, int v) { pConfigSetParameter(s
 static void set_bool(m64p_handle s, const char *k, int v) { pConfigSetParameter(s, k, M64TYPE_BOOL, &v); }
 
 int main(int argc, char **argv) {
-    const char *rom = NULL, *input = NULL, *sram = NULL;
+    const char *rom = NULL, *input = NULL, *sram = NULL, *audioOut = NULL;
     char bindir[4096], path[4096];
 #ifdef N64REF_LIBPATH
     /* the SDL2 / pulse runtime from the unpacked debs: libpulse's own RUNPATH hides the
@@ -573,6 +575,7 @@ int main(int argc, char **argv) {
         else if (OPT("--input-shift")) gInputShift = atoi(v);
         else if (!strcmp(a, "--fb")) gRawFb = 1;
         else if (OPT("--sram")) sram = v;
+        else if (OPT("--audio-out")) audioOut = v;
         else if (OPT("--watch")) {
             /* A:N pairs: reuse Range as (address, length) */
             const char *q = v;
@@ -696,6 +699,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "n64ref: SRAM %s -> %s\n", sram, dst);
     }
     void *vid = load_plugin(bindir, "mupen64plus-video-angrylion-plus.so", M64PLUGIN_GFX);
+    if (audioOut) { /* n64ref_audio.so: the AI buffers to a WAV (plan 15.14) */
+        setenv("N64REF_AUDIO_OUT", audioOut, 1);
+        load_plugin(bindir, "n64ref_audio.so", M64PLUGIN_AUDIO);
+    }
     void *self = dlopen(NULL, RTLD_NOW); /* the core wants GFX, AUDIO, INPUT, RSP in order */
     if (pCoreAttachPlugin(M64PLUGIN_INPUT, self) != M64ERR_SUCCESS) {
         fprintf(stderr, "n64ref: attach input failed\n");

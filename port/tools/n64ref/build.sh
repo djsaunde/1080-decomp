@@ -47,4 +47,5 @@ fi
 RP="$LIB:$LIB/pulseaudio:$MONO/tools/pulse-dev/root/usr/lib/x86_64-linux-gnu:$MONO/tools/pulse-dev/root/usr/lib/x86_64-linux-gnu/pulseaudio"
 gcc -O2 -g -Wall -rdynamic -o "$OUT/n64ref" "$HERE/n64ref.c" -I"$SRC/mupen64plus-core/src/api" -I"$ROOT/usr/include" \
     -DN64REF_LIBPATH="\"$RP\"" -ldl -l:libz.so.1 -lpthread
+gcc -O2 -g -Wall -shared -fPIC -o "$OUT/n64ref_audio.so" "$HERE/n64ref_audio.c" -I"$SRC/mupen64plus-core/src/api"
 echo "n64ref: built $OUT/n64ref"

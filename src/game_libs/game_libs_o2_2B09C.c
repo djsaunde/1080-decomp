@@ -2,6 +2,9 @@
 #include "gdl/gl_data.h"
 #include "audio.h" /* TunedSample / Portamento / AdsrSettings (docs/1080_AUDIO.md) */
 #include "uso_call.h"
+#ifdef PORT
+#include "../../port/audio/port_audio.h"
+#endif
 
 /* IDO 7.1 -O2 donor for AudioSeq_SeqLayerProcessScriptStep4 (0x558 / 342 words) = OoT's
  * AudioSeq_SeqLayerProcessScriptStep4 (seqplayer.c) in its older (SM64-era)
@@ -213,6 +216,15 @@ s32 AudioSeq_SeqLayerProcessScriptStep4(gl_2B09C_Layer *layer, s32 cmd) {
     layer->freqScale *= layer->bend;
 
     if (layer->delay == 0) {
+#ifdef PORT /* a note with no sample (no instrument, not a synthetic wave): only garbage scripts (seq 0's
+             * tables read past their end, event ids the game never posts) get here.  The N64 reads through
+             * NULL, a TLB miss that stops the audio thread; the port counts it and takes OoT's later
+             * fallback, a zero length (plan 15.14). */
+        if (layer->tunedSample == NULL) {
+            port_audio_script_fault(PORT_AUDIO_FAULT_NO_SAMPLE, -1, -1, 0);
+            time = 0.0f;
+        } else
+#endif
         time = layer->tunedSample->sample->loop->end;
         time *= seqPlayer->tempo;
         time *= gAudioCtx.unk_2870;

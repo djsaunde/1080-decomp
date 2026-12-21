@@ -57,8 +57,10 @@ void port_audio_capture_close(void);
  * PORT_AUDIO_FAULT_CHANNEL_PC / _LAYER_PC: a channel's or a layer's script left its sequence (a dyncall
  * through a table entry past the end, or garbage control flow): the N64 runs whatever the audio heap
  * holds there, which on the port is different bytes (native pointers in the next pool).
- * The caller stops the channel (its layers with it), or for a layer just that layer; this counts and logs it. */
-enum { PORT_AUDIO_FAULT_DYNTABLE, PORT_AUDIO_FAULT_CHANNEL_PC, PORT_AUDIO_FAULT_LAYER_PC };
+ * The caller stops the channel (its layers with it), or for a layer just that layer; this counts and logs it.
+ * PORT_AUDIO_FAULT_NO_SAMPLE (plan 15.14): a layer note with no sample (instrument NULL below 0xC0): the N64
+ * reads through NULL (a TLB miss); the port gives the note a zero length (OoT's later fallback). */
+enum { PORT_AUDIO_FAULT_DYNTABLE, PORT_AUDIO_FAULT_CHANNEL_PC, PORT_AUDIO_FAULT_LAYER_PC, PORT_AUDIO_FAULT_NO_SAMPLE };
 void port_audio_script_fault(int kind, int seqId, int channel, int offset);
 
 /* Diagnostics. */

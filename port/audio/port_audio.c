@@ -165,10 +165,15 @@ int port_audio_is_ptr(unsigned int p) {
 
 void port_audio_script_fault(int kind, int seqId, int channel, int offset) {
     static const char *const what[] = {"dyntable read with no dyntable (a kuseg TLB miss on the N64)",
-                                       "channel script outside its sequence", "layer script outside its sequence"};
+                                       "channel script outside its sequence", "layer script outside its sequence",
+                                       "a note with no sample (a NULL read on the N64)"};
     if (port_audio_stats.scriptFaults++ < 8) {
-        host_log("audio: seq %d channel %d at 0x%X: %s; %s stopped (plan 15.13)", seqId, channel, offset,
-                 what[kind < 0 || kind > 2 ? 0 : kind], kind == PORT_AUDIO_FAULT_LAYER_PC ? "layer" : "channel");
+        if (kind == PORT_AUDIO_FAULT_NO_SAMPLE) {
+            host_log("audio: %s; zero length (plan 15.14)", what[kind]);
+        } else {
+            host_log("audio: seq %d channel %d at 0x%X: %s; %s stopped (plan 15.13)", seqId, channel, offset,
+                     what[kind < 0 || kind > 2 ? 0 : kind], kind == PORT_AUDIO_FAULT_LAYER_PC ? "layer" : "channel");
+        }
     }
 }
 
@@ -234,6 +239,39 @@ static void list_log(const void *cmds, unsigned int bytes) {
     fputc('\n', f);
 }
 
+/* debugging: PORT_AUDIO_CMDLOG=<file>: every audio command the game queues (AudioThread_QueueCmd's ring, gAudioCtx
+ * +0x5430, write position +0x53B8), seen at the next retrace: per command 12 bytes, the game step (SysLib.frameCount,
+ * u32 little-endian; in seqrender, with no game loop, the audio update count), then the 8-byte command as it is in memory (op, arg0, arg1, arg2, then the value: a word in host
+ * order, or a byte at +4).  port/tools/n64ref --watch of the same ring gives the real game's stream:
+ * port/audio/tools/cmdlog-compare.py (plan 15.14).  i386 builds only (the 64-bit command holds a pointer). */
+extern char port_bootup_bss[];
+static void cmd_log(void) {
+    static FILE *f;
+    static int init;
+    static uint8_t pos;
+    const uint8_t *ctx = (const uint8_t *)port_bootup_bss + 0x345C0;
+    if (!init) {
+        const char *e = getenv("PORT_AUDIO_CMDLOG");
+        init = 1;
+        f = e != NULL && sizeof(void *) == 4 ? fopen(e, "wb") : NULL;
+        pos = ctx[0x53B8];
+    }
+    if (f == NULL) {
+        return;
+    }
+    while (pos != ctx[0x53B8]) {
+        uint8_t r[12];
+        memcpy(r, port_bootup_bss + 0x3C754, 4); /* SysLib.frameCount, little-endian host */
+        if (r[0] == 0 && r[1] == 0 && r[2] == 0 && r[3] == 0) { /* no game loop (seqrender): the audio update */
+            memcpy(r, &port_audio_stats.updates, 4);
+        }
+        memcpy(r + 4, ctx + 0x5430 + 8 * pos, 8);
+        fwrite(r, 1, 12, f);
+        pos++;
+    }
+    fflush(f);
+}
+
 void port_audio_frame(void) {
     OSTask_t *task;
     static int setup;
@@ -243,6 +281,7 @@ void port_audio_frame(void) {
         setup = 1;
     }
     capture_retrace();
+    cmd_log();
     port_audio_stats.updates++;
     task = (OSTask_t *)AudioThread_UpdateImpl(); /* AudioTask: OSTask_t first */
     if (port_audio_premix_hook != NULL) {

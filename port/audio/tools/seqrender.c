@@ -255,6 +255,19 @@ static void audio_retrace(void) {
     }
     port_audio_frame();
     notes_dump();
+    { /* SEQRENDER_FADEDUMP=P: player P's fade state after every update (fadeTimer, fadeVolume, fadeVelocity,
+       * appliedFadeVolume), to compare with the real game's RAM (plan 15.14) */
+        static int init, player = -1;
+        if (!init) {
+            init = 1;
+            if (getenv("SEQRENDER_FADEDUMP") != NULL) player = atoi(getenv("SEQRENDER_FADEDUMP"));
+        }
+        if (player >= 0 && player < 4) {
+            u8 *sp = (u8 *)port_bootup_bss + 0x345C0 + 0x2D00 + player * 0x160; /* gAudioCtx.seqPlayers[player] */
+            host_log("fade %u: timer %u volume %.7f velocity %.9g applied %.7f scale %.7f", sRetraces, *(u16 *)(sp + 0x12),
+                     *(f32 *)(sp + 0x1C), *(f32 *)(sp + 0x20), *(f32 *)(sp + 0x30), *(f32 *)(sp + 0x2C));
+        }
+    }
     sRetraces++;
 }
 
