@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1209,6 +1210,12 @@ void finish_view(State& s, uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
+/* plan 39: PORT_WARM_START=0: no pre-warm before the first frame and no depth grid begun ahead (an A/B) */
+bool warm_on() {
+    static const bool on = !(std::getenv("PORT_WARM_START") && std::strcmp(std::getenv("PORT_WARM_START"), "0") == 0);
+    return on;
+}
+
 } // namespace
 
 int port_fast3d_queue(uint32_t root, uint32_t* imgs, int maxImgs) {
@@ -1499,6 +1506,13 @@ int port_fast3d_depth_now(uint32_t img, uint32_t idx) {
             N.gridFrame = N.frameNo;
         }
         const int got = s->gfx->ReadbackGridDepth(idx % LIVE_FB_W, idx / LIVE_FB_W, &z) ? (int)z : -1;
+        { /* PORT_DEPTH_LOG=FILE (plan 39): each read's answer (frame, pixel, Z), to compare two runs' answers */
+            static FILE* lf = std::getenv("PORT_DEPTH_LOG") ? std::fopen(std::getenv("PORT_DEPTH_LOG"), "w") : nullptr;
+            if (lf != nullptr) {
+                std::fprintf(lf, "%u %u %d\n", N.frameNo, idx, got);
+                std::fflush(lf);
+            }
+        }
         static const bool check = std::getenv("PORT_READBACK_CHECK") != nullptr;
         if (check) {
             /* the test of plan 33: the pixel read alone, synchronously, as before */
@@ -1579,6 +1593,45 @@ bool port_fast3d_prewarm(double seconds) {
     }
     prewarm_load(*s);
     return s->gfx->Prewarm(seconds);
+}
+
+bool port_fast3d_depth_ahead() {
+    State* s = sState;
+    Native& N = sNative;
+    if (s == nullptr || !N.async || !warm_on() || N.frameNo == 0 || N.gridFrame == N.frameNo) {
+        return false;
+    }
+    /* plan 39: the depth grid of the frame drawn last, begun now (GPU work only); read back only if the next step
+     * reads depth (port_fast3d_depth_now: ReadbackGridDepth). That read then waits for nothing but the copy, where the
+     * grid made at the read waited for the frame and its redraws first. Nothing draws between this wait and the next
+     * step's reads, so it is the frame the reads would capture */
+    if (!s->gfx->ReadbackDepthGridAhead()) {
+        return false;
+    }
+    N.gridFrame = N.frameNo;
+    return true;
+}
+
+void port_fast3d_warm_start(uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh, double seconds) {
+    State* s = sState;
+    if (s == nullptr || !warm_on()) {
+        return;
+    }
+    Native& N = sNative;
+    /* an empty frame (Interpreter::RunGuiOnly: the frame's framebuffers at their size, cleared, MSAA resolved) */
+    apply_view(*s, vx, vy, vw, vh);
+    s->gfx->StartFrame();
+    s->gfx->RunGuiOnly();
+    if (N.async) {
+        s->gfx->ReadbackDepthGridNow(); /* gridFrame stays 0: no frame's answer */
+    }
+    finish_view(*s, vx, vy, vw, vh);
+    prewarm_load(*s);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                                              std::chrono::duration<double>(seconds));
+    while (std::chrono::steady_clock::now() < until && s->gfx->Prewarm(0.05)) {
+    }
+    glFinish();
 }
 
 bool port_fast3d_prewarm_save() {

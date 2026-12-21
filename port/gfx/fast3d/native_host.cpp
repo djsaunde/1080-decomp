@@ -36,6 +36,8 @@
  *                             step's frame), u32 w, u32 h, then w x h RGB bytes (the 60 fps audit's input)
  *   PORT_PREWARM=0            no pre-warming (plan 36: shader programs and pooled textures made in the loop's
  *                             waits, from prewarm_seed.h and 1080-gfx.cache next to the settings file)
+ *   PORT_WARM_START=0         no pre-warming before the first frame and no depth grid begun ahead (plan 39)
+ *   PORT_DEPTH_LOG=FILE       every depth read's answer (frame, pixel, Z) to FILE (plan 39: two runs compared)
  *   PORT_PREWARM_RECORD=FILE  write what the session used to FILE at exit, real time or not (prewarm-seed.sh)
  *   PORT_TEX_POOL=0, PORT_TEX_PBO=0  Fast3D's old texture upload path (LUS patch 23), for an A/B
  *   PORT_PERF=1, PORT_PERF_BUSY=MS  the perf log (plan 33); a SLOW line also for a loop iteration busy MS or more
@@ -197,6 +199,7 @@ struct Host {
     bool asyncReadbacks = true;
     bool prewarm = false;     /* plan 36: shader programs / textures made in the loop's waits (port_fast3d_prewarm) */
     double prewarmSaved = 0;  /* when the cache file was last written */
+    bool warmed = false;      /* plan 39: port_native_warm ran */
 };
 Host* sHost;
 
@@ -1004,6 +1007,14 @@ bool prewarm(Host& h, double seconds) {
     return did;
 }
 
+/* plan 39: the frame's depth grid begun in the wait (port_fast3d_depth_ahead), timed with the pre-warm */
+void depth_ahead() {
+    const double t0 = sPerf.on ? live_now_s() : 0;
+    if (port_fast3d_depth_ahead() && sPerf.on) {
+        sPerf.it.prewarm += (live_now_s() - t0) * 1000.0;
+    }
+}
+
 extern "C" int port_native_idle(unsigned us) {
     Host* h = sHost;
     const int k = frames_per_step();
@@ -1016,6 +1027,9 @@ extern "C" int port_native_idle(unsigned us) {
     }
     if (sPerf.on && h != nullptr) {
         sPerf.idleSince = live_now_s();
+    }
+    if (h != nullptr && k <= 1) {
+        depth_ahead();
     }
     if (h != nullptr && k <= 1 && h->prewarm) {
         /* leave 4 ms of the wait, at most 12 ms of work: the next step starts on time */
@@ -1058,6 +1072,7 @@ extern "C" int port_native_idle(unsigned us) {
         pump(*h);
     }
     h->pending = false;
+    depth_ahead(); /* after the step's last drawing (alpha 1): the frame the next step's depth reads see */
     prewarm(*h, std::min(0.012, t0 + wait - live_now_s() - 0.004));
     const double left = t0 + wait - live_now_s();
     if (left > 0) {
@@ -1085,6 +1100,32 @@ extern "C" int port_native_poll(void) {
         sPerf.gameSince = live_now_s();
     }
     return __atomic_load_n(&h->H->quit, __ATOMIC_ACQUIRE) != 0;
+}
+
+/* plan 39: real-time play starts (main.c, before the loop's clock). The very first frame was the session's slowest
+ * iteration (27-30 ms Radeon, 76-80 ms NVIDIA: its programs, textures and draw pipelines, and the first present of the
+ * game framebuffer), and the first depth read of a scene with the sun made the depth grid's objects and pipeline
+ * (8-16 / 25-60 ms). Both are made here, before the game draws, while the window shows the black it shows anyway:
+ * an empty frame at the view with a depth grid read back from it, the whole pre-warm list, and a present. */
+extern "C" void port_native_warm(void) {
+    Host* h = sHost;
+    if (h == nullptr || !h->prewarm || h->warmed || (env("PORT_WARM_START") && std::strcmp(env("PORT_WARM_START"), "0") == 0)) {
+        return;
+    }
+    h->warmed = true;
+    const double t0 = live_now_s();
+    uint32_t vx, vy, vw, vh;
+    view(*h, &vx, &vy, &vw, &vh);
+    port_fast3d_warm_start(vx, vy, vw, vh, 2.0);
+    h->win.black();
+    port_fast3d_end_frame(); /* not swap(): no frame of the game's, no perf count */
+    if (sPerf.on) { /* the loop's first iteration starts after this */
+        sPerf.it = PerfAcc();
+        sPerf.rb0 = port_fast3d_readbacks();
+        sPerf.secStart = sPerf.iterStart = live_now_s();
+    }
+    std::printf("native: pre-warmed before the first frame in %.0f ms\n", (live_now_s() - t0) * 1000.0);
+    std::fflush(stdout);
 }
 
 extern "C" void port_native_close(void) {

@@ -88,6 +88,7 @@ __attribute__((weak)) void port_audio_task(OSTask_t *task) {
 __attribute__((weak)) void port_gfx_step_end(void) {
 }
 extern void port_live_close(void) __attribute__((weak));
+extern void port_live_warm(void) __attribute__((weak)); /* plan 39 */
 
 /* PortUltraConfig.rcpTask: osSpTaskStartGo runs the task here, synchronously. */
 static void rcp_task(OSTask_t *task) {
@@ -364,7 +365,12 @@ static void fork_serve(void) {
 
 static void run(const Options *o, int headless) {
     const double stepSec = o->authentic ? 1001.0 / 30000.0 : 1.0 / 30.0;
-    double last = host_time_seconds();
+    double last;
+
+    if ((!headless || o->realtime) && port_live_warm != NULL) {
+        port_live_warm(); /* the window's pre-warm (plan 39), before the clock below starts */
+    }
+    last = host_time_seconds();
     double acc = 0.0;
 
     while (!done(o)) {

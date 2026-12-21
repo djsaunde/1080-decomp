@@ -94,4 +94,12 @@ PortFast3dReadbacks port_fast3d_readbacks();
  * on it (false: there was nothing to do); write it if it changed (false: a write error) */
 void port_fast3d_prewarm_file(const char* path);
 bool port_fast3d_prewarm(double seconds);
+/* plan 39: before real-time play starts (the loop's clock), with the window open: one empty frame at the view (the
+ * game framebuffer at its size, MSAA resolve), a depth-grid read-back of it (the read-back objects and the GPU
+ * pipeline the sun's first depth read would otherwise make), then the pre-warm list for up to `seconds`. Draws
+ * nothing the game sees: the window holds a cleared (black) frame, the grid is not an answer */
+/* plan 39: in the loop's wait, after the step's last drawing: begin the depth grid of the frame (no wait), unless the
+ * frame captured one; true if begun */
+bool port_fast3d_depth_ahead();
+void port_fast3d_warm_start(uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh, double seconds);
 bool port_fast3d_prewarm_save();

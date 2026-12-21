@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: djsaunde <djsaunde@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:02:41 -0500
+Subject: [PATCH] fast: a depth grid begun ahead (read only when asked for);
+ pre-warm draws before the first texture
+
+Interpreter::ReadbackDepthGridAhead begins the depth grid of the frame drawn last (blit, grid draw, fence: GPU work
+only) and leaves it pending: FinishReadbacks does not read it, a ReadbackGridDepth does (FinishReadbacks(true)),
+and a later grid replaces it unread (its fence is waited for, not read). A port begins it in the wait after a
+frame, so the first depth read of the next step waits for the copy only, not for the frame and the GPU work after
+it. GfxRenderingAPI::DepthGridDeferred: false where the backend would read the grid at once (the fallback), so
+nothing is begun ahead there.
+
+SetPerDrawUniforms: a pre-warm draw (PrewarmDrawNext) made before the first texture exists (a port pre-warming
+before its first frame) indexed the empty texture table; it now describes no texture (the draw has no fragment).
+---
+ include/fast/backends/gfx_opengl.h        |  1 +
+ include/fast/backends/gfx_rendering_api.h |  4 ++++
+ include/fast/interpreter.h                |  6 ++++++
+ src/fast/backends/gfx_opengl.cpp          | 15 +++++++++++---
+ src/fast/interpreter.cpp                  | 24 ++++++++++++++++++++---
+ 5 files changed, 44 insertions(+), 6 deletions(-)
+
+diff --git a/include/fast/backends/gfx_opengl.h b/include/fast/backends/gfx_opengl.h
+index 7179dd8..dd82211 100644
+--- a/include/fast/backends/gfx_opengl.h
++++ b/include/fast/backends/gfx_opengl.h
+@@ -149,6 +149,7 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+     // the grid is read back.
+     void ReadFramebufferToCPUBegin(int fbId, uint32_t width, uint32_t height) override;
+     void ReadFramebufferToCPUFinish(uint16_t* rgba16Buf) override;
++    bool DepthGridDeferred() override;
+     void ReadDepthGridBegin(int fbId, const std::vector<float>& xs, const std::vector<float>& ys) override;
+     void ReadDepthGridFinish(uint16_t* out) override;
+     /** @} */
+diff --git a/include/fast/backends/gfx_rendering_api.h b/include/fast/backends/gfx_rendering_api.h
+index 93c70a7..850329f 100644
+--- a/include/fast/backends/gfx_rendering_api.h
++++ b/include/fast/backends/gfx_rendering_api.h
+@@ -94,6 +94,10 @@ class GfxRenderingAPI {
+             rgba16Buf[i] = mAsyncColor[i];
+         }
+     }
++    // true if ReadDepthGridBegin only queues GPU work (the read waits for ReadDepthGridFinish); false if it reads now
++    virtual bool DepthGridDeferred() {
++        return false;
++    }
+     // The depth of a grid of pixels, as GetPixelDepth reads each: out[j * xs.size() + i] is the pixel (xs[i], ys[j]).
+     virtual void ReadDepthGridBegin(int fbId, const std::vector<float>& xs, const std::vector<float>& ys) {
+         std::set<std::pair<float, float>> coords;
+diff --git a/include/fast/interpreter.h b/include/fast/interpreter.h
+index 6c3634e..f4b725e 100644
+--- a/include/fast/interpreter.h
++++ b/include/fast/interpreter.h
+@@ -456,10 +456,15 @@ class Interpreter {
+     std::string mGfxCacheSaved;
+     bool mReadbackAsync = false;
+     void FinishReadbacks();
++    void FinishReadbacks(bool ahead); // ahead: a grid begun by ReadbackDepthGridAhead too
+     // read the whole native depth grid at the end of the next Run() (as if every pixel were requested)
+     void ReadbackRequestDepthGrid();
+     // read it now, from the frame drawn last, and wait for it
+     void ReadbackDepthGridNow();
++    // begin it now, from the frame drawn last, without waiting: the GPU copies it while the caller does other things,
++    // and it is read back only if a ReadbackGridDepth asks for it (FinishReadbacks leaves it; a later grid replaces it)
++    // false (nothing begun) where the backend would read it at once (GfxRenderingAPI::DepthGridDeferred)
++    bool ReadbackDepthGridAhead();
+     // a pixel of the last depth grid read (finishing it first); false if none was read
+     bool ReadbackGridDepth(uint32_t x, uint32_t y, uint16_t* depth);
+     void RegisterBlendedTexture(const char* name, uint8_t* mask, uint8_t* replacement);
+@@ -671,6 +676,7 @@ class Interpreter {
+     uint32_t mPendingColorW = 0, mPendingColorH = 0;
+     std::set<std::pair<uint32_t, uint32_t>> mPendingDepthReads;
+     bool mPendingDepthGrid = false, mDepthGridWanted = false, mDepthGridValid = false;
++    bool mDepthGridAhead = false; // the pending grid is ReadbackDepthGridAhead's: read only when asked for
+     uint32_t mDepthGridW = 0, mDepthGridH = 0;
+     std::vector<uint16_t> mDepthGrid;
+     void ServiceReadbacksAsync();
+diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
+index 523f514..b390b42 100644
+--- a/src/fast/backends/gfx_opengl.cpp
++++ b/src/fast/backends/gfx_opengl.cpp
+@@ -83,13 +83,18 @@ void GfxRenderingAPIOGL::SetPerDrawUniforms() {
+     glUniform1f(mCurrentShaderProgram->prim_depth_location, mCurrentPrimDepth);
+ 
+     if (mCurrentShaderProgram->usedTextures[0] || mCurrentShaderProgram->usedTextures[1]) {
+-        GLint filtering[2] = { textures[mCurrentTextureIds[0]].filtering, textures[mCurrentTextureIds[1]].filtering };
++        // a pre-warm draw (PrewarmDrawNext) can come before the first texture exists: it draws no fragment, and
++        // describes no texture
++        static const TextureInfo kNone = {};
++        const TextureInfo& t0 = mCurrentTextureIds[0] < textures.size() ? textures[mCurrentTextureIds[0]] : kNone;
++        const TextureInfo& t1 = mCurrentTextureIds[1] < textures.size() ? textures[mCurrentTextureIds[1]] : kNone;
++        GLint filtering[2] = { t0.filtering, t1.filtering };
+         glUniform1iv(mCurrentShaderProgram->texture_filtering_location, 2, filtering);
+ 
+-        GLint width[2] = { textures[mCurrentTextureIds[0]].width, textures[mCurrentTextureIds[1]].width };
++        GLint width[2] = { t0.width, t1.width };
+         glUniform1iv(mCurrentShaderProgram->texture_width_location, 2, width);
+ 
+-        GLint height[2] = { textures[mCurrentTextureIds[0]].height, textures[mCurrentTextureIds[1]].height };
++        GLint height[2] = { t0.height, t1.height };
+         glUniform1iv(mCurrentShaderProgram->texture_height_location, 2, height);
+     }
+ }
+@@ -1778,6 +1783,10 @@ bool GfxRenderingAPIOGL::DepthGridInit() {
+     return true;
+ }
+ 
++bool GfxRenderingAPIOGL::DepthGridDeferred() {
++    return DepthGridInit();
++}
++
+ void GfxRenderingAPIOGL::ReadDepthGridBegin(int fb_id, const std::vector<float>& xs, const std::vector<float>& ys) {
+     DepthGrid& d = mDepthGrid;
+     AsyncRead& r = mAsyncDepthRead;
+diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
+index 585a9ac..2bf19a3 100644
+--- a/src/fast/interpreter.cpp
++++ b/src/fast/interpreter.cpp
+@@ -6089,8 +6089,9 @@ void Interpreter::BeginDepthGrid(int srcFb) {
+         AdjustPixelDepthCoordinates(x, y);
+         ys[j] = y;
+     }
+-    mRapi->ReadDepthGridBegin(srcFb, xs, ys);
++    mRapi->ReadDepthGridBegin(srcFb, xs, ys); // an unread grid begun ahead is replaced (its fence waited for)
+     mPendingDepthGrid = true;
++    mDepthGridAhead = false;
+     mDepthGridW = w;
+     mDepthGridH = h;
+ }
+@@ -6147,6 +6148,10 @@ void Interpreter::ServiceReadbacksAsync() {
+ }
+ 
+ void Interpreter::FinishReadbacks() {
++    FinishReadbacks(false);
++}
++
++void Interpreter::FinishReadbacks(bool ahead) {
+     if (!mPendingColorReads.empty()) {
+         const auto rt0 = std::chrono::steady_clock::now();
+         mReadbackBuffer.resize((size_t)mPendingColorW * mPendingColorH);
+@@ -6159,8 +6164,9 @@ void Interpreter::FinishReadbacks() {
+         }
+         mPendingColorReads.clear();
+     }
+-    if (mPendingDepthGrid) {
++    if (mPendingDepthGrid && (ahead || !mDepthGridAhead)) {
+         const auto rt0 = std::chrono::steady_clock::now();
++        mDepthGridAhead = false;
+         mDepthGrid.assign((size_t)mDepthGridW * mDepthGridH, 0xFFFC);
+         mRapi->ReadDepthGridFinish(mDepthGrid.data());
+         mReadbackStats.depthReads++;
+@@ -6184,9 +6190,21 @@ void Interpreter::ReadbackDepthGridNow() {
+     FinishReadbacks();
+ }
+ 
++bool Interpreter::ReadbackDepthGridAhead() {
++    if (!mRapi->DepthGridDeferred()) {
++        return false;
++    }
++    if (mPendingDepthGrid && !mDepthGridAhead) {
++        FinishReadbacks(); // a grid the game asked for is read, not replaced
++    }
++    BeginDepthGrid(mRendersToFb ? mGameFb : 0);
++    mDepthGridAhead = true;
++    return true;
++}
++
+ bool Interpreter::ReadbackGridDepth(uint32_t x, uint32_t y, uint16_t* depth) {
+     if (mPendingDepthGrid) {
+-        FinishReadbacks();
++        FinishReadbacks(true);
+     }
+     if (!mDepthGridValid || x >= mDepthGridW || y >= mDepthGridH) {
+         return false;
+-- 
+2.34.1
+

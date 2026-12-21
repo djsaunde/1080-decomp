@@ -52,6 +52,9 @@ PORT_NATIVE_FN(port_native_poll) int port_native_poll(void);
 /* the game's flow (InputMgr state << 16 | next << 8 | mode, each & 0xFF), before each port_native_frame: named in the
  * PORT_PERF lines (plan 33) */
 PORT_NATIVE_FN(port_native_flow) void port_native_flow(unsigned flow);
+/* real-time play is about to start (main.c, before the loop's clock): make what the first frames and the first depth
+ * read would make (plan 39), so that they do not hitch */
+PORT_NATIVE_FN(port_native_warm) void port_native_warm(void);
 /* the game is ending: stop the audio, print the frame-time summary */
 PORT_NATIVE_FN(port_native_close) void port_native_close(void);
 

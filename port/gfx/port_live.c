@@ -553,6 +553,16 @@ int port_live_idle(double seconds) {
     return 0;
 }
 
+/* real-time play is about to start (main.c run, before its clock): the native host makes the first frames' GPU objects
+ * now (plan 39); the presenter has its own */
+void port_live_warm(void) {
+#ifdef PORT_GFX_NATIVE
+    if (port_live_active() && sNative) {
+        port_native_warm();
+    }
+#endif
+}
+
 int port_live_quit(void) {
     if (!port_live_active()) {
         return 0;
