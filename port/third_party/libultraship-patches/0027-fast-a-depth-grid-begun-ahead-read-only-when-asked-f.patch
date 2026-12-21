@@ -24,9 +24,9 @@ before its first frame) indexed the empty texture table; it now describes no tex
  include/fast/backends/gfx_opengl.h        |  3 ++
  include/fast/backends/gfx_rendering_api.h |  8 ++++
  include/fast/interpreter.h                | 11 +++++
- src/fast/backends/gfx_opengl.cpp          | 42 +++++++++++++++++--
+ src/fast/backends/gfx_opengl.cpp          | 37 +++++++++++++++++
  src/fast/interpreter.cpp                  | 50 +++++++++++++++++++++--
- 5 files changed, 107 insertions(+), 7 deletions(-)
+ 5 files changed, 105 insertions(+), 4 deletions(-)
 
 diff --git a/include/fast/backends/gfx_opengl.h b/include/fast/backends/gfx_opengl.h
 index 7179dd8..d179086 100644
@@ -109,32 +109,23 @@ index 6c3634e..b0142b7 100644
      std::vector<uint16_t> mDepthGrid;
      void ServiceReadbacksAsync();
 diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
-index 523f514..5bf3c6f 100644
+index 523f514..7332add 100644
 --- a/src/fast/backends/gfx_opengl.cpp
 +++ b/src/fast/backends/gfx_opengl.cpp
-@@ -83,13 +83,18 @@ void GfxRenderingAPIOGL::SetPerDrawUniforms() {
-     glUniform1f(mCurrentShaderProgram->prim_depth_location, mCurrentPrimDepth);
- 
-     if (mCurrentShaderProgram->usedTextures[0] || mCurrentShaderProgram->usedTextures[1]) {
--        GLint filtering[2] = { textures[mCurrentTextureIds[0]].filtering, textures[mCurrentTextureIds[1]].filtering };
-+        // a pre-warm draw (PrewarmDrawNext) can come before the first texture exists: it draws no fragment, and
-+        // describes no texture
-+        static const TextureInfo kNone = {};
-+        const TextureInfo& t0 = mCurrentTextureIds[0] < textures.size() ? textures[mCurrentTextureIds[0]] : kNone;
-+        const TextureInfo& t1 = mCurrentTextureIds[1] < textures.size() ? textures[mCurrentTextureIds[1]] : kNone;
-+        GLint filtering[2] = { t0.filtering, t1.filtering };
-         glUniform1iv(mCurrentShaderProgram->texture_filtering_location, 2, filtering);
- 
--        GLint width[2] = { textures[mCurrentTextureIds[0]].width, textures[mCurrentTextureIds[1]].width };
-+        GLint width[2] = { t0.width, t1.width };
-         glUniform1iv(mCurrentShaderProgram->texture_width_location, 2, width);
- 
--        GLint height[2] = { textures[mCurrentTextureIds[0]].height, textures[mCurrentTextureIds[1]].height };
-+        GLint height[2] = { t0.height, t1.height };
-         glUniform1iv(mCurrentShaderProgram->texture_height_location, 2, height);
-     }
- }
-@@ -1778,6 +1783,37 @@ bool GfxRenderingAPIOGL::DepthGridInit() {
+@@ -861,6 +861,12 @@ bool GfxRenderingAPIOGL::PrewarmDrawNext() {
+         SetUseAlpha((st & 8) != 0);
+         UnloadShader(mLastLoadedShader);
+         LoadShader(prg);
++        // before the first texture exists (a port pre-warming before its first frame) the texture table is empty:
++        // the draw's uniforms describe the ids' table entries (this draw has no fragment)
++        const size_t ids = (size_t)std::max(mCurrentTextureIds[0], mCurrentTextureIds[1]) + 1;
++        if (textures.size() < ids) {
++            textures.resize(ids);
++        }
+         std::vector<float> tri((size_t)prg->numFloats * 3, 0.0f);
+         for (int v = 0; v < 3; v++) {
+             tri[(size_t)v * prg->numFloats + 3] = 1.0f; // w: every vertex at the same point, no fragments
+@@ -1778,6 +1784,37 @@ bool GfxRenderingAPIOGL::DepthGridInit() {
      return true;
  }
  
