@@ -17,7 +17,15 @@
  * snd_TickChannel8Fade_bss by the splice (pinned to 0, the 308AC recipe). */
 typedef float f32;
 typedef struct { int mode; int f4; int f8; int fC; f32 f10; f32 f14; f32 f18; f32 f1C; } St308;
+#ifdef PORT /* the block is SndCueQueues at bootup bss +0x338 (the splice pins this .bss there; snd_TriggerChannel8Cue
+             * and the tick's gSndCueQueues_307A8_* tokens use it): a file-local static here was a private copy per
+             * donor, so snd_SetChannel8Mode's mode / level / floor never reached the tick (trick attack: the
+             * channel-8 level sat at 0.0 where the N64 holds the 0.1 floor; plan 15.14, against the real game) */
+extern "C" char port_bootup_bss[];
+#define A308 (*(St308 *)(port_bootup_bss + 0x338))
+#else
 static St308 A308;
+#endif
 extern "C" St308 gSndCueQueues_307A8_a, gSndCueQueues_307A8_d, gSndCueQueues_307A8_e, gSndCueQueues_307A8_f, gSndCueQueues_307A8_g, gSndCueQueues_307A8_h, gSndCueQueues_307A8_i, gSndCueQueues_307A8_j,
     gSndCueQueues_307A8_m, gSndCueQueues_307A8_n, gSndCueQueues_307A8_o, gSndCueQueues_307A8_p;
 extern "C" int D_00000000_1c0a8;

@@ -17,7 +17,15 @@
 typedef float f32;
 typedef signed char s8;
 typedef struct { int mode; int f4; int f8; int fC; f32 f10; f32 f14; f32 f18; f32 f1C; } St308;
+#ifdef PORT /* the block is SndCueQueues at bootup bss +0x338 (the splice pins this .bss there; snd_TriggerChannel8Cue
+             * and the tick's gSndCueQueues_307A8_* tokens use it): a file-local static here was a private copy per
+             * donor, so snd_SetChannel8Mode's mode / level / floor never reached the tick (trick attack: the
+             * channel-8 level sat at 0.0 where the N64 holds the 0.1 floor; plan 15.14, against the real game) */
+extern "C" char port_bootup_bss[];
+#define A308 (*(St308 *)(port_bootup_bss + 0x338))
+#else
 static St308 A308;
+#endif
 extern "C" int gl_func_00000000(...);
 extern "C" void gl_func_00000000_f(int, f32);
 extern "C" char kRo_snd_SetChannel8Mode_1868[], kRo_snd_SetChannel8Mode_186C[], kRo_snd_SetChannel8Mode_1870[];
