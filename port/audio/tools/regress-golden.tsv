@@ -26,20 +26,20 @@ seq22	C71FEF12
 seq23	AA2A0163	
 seq24	BEEE1A58	
 seq25	C71FEF12	
-course0	A65ABDC4	
-course1	CC78009E	
-course2	47640CF3	
-course3	5A2EB845	
-course4	71DEDBBA	
-course5	AE3EA5DC	
-course6	169BE476	
-course7	71DEDBBA	
+course0	46C25A1C	
+course1	D81EE21F	
+course2	F18807A3	
+course3	3B4BA9E4	
+course4	E118A033	
+course5	8997270A	
+course6	3A11D84D	
+course7	E118A033	
 title	1575CD81	
 sfx0E	D27E43C5	silent
 sfx0F	D27E43C5	silent
 sfx10	D27E43C5	silent
 sfx11	D27E43C5	silent
-sfx12	F211C74E	
+sfx12	A7B2D141	
 sfx14	D27E43C5	silent
 sfx15	D27E43C5	silent
 sfx16	D27E43C5	silent
@@ -54,7 +54,10 @@ sfx1F	B63B248F
 sfx33	2D2BE1AE	
 sfxA3	1F2BB57F	
 sfxBC	8C43CEEC	
+bad63	E3150E3D	
 bad69	D27E43C5	silent
+bad6B	D27E43C5	silent
+bad6D	D27E43C5	silent
 badCA	D27E43C5	silent
 badE6	F64CACB9	
 badF8	779195D8	

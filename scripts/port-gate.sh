@@ -19,6 +19,10 @@
 #   audio      (make -C port/audio regress)
 #   usf        INFO (plan 15.12): port/audio/tools/usf-compare --gate, the 18 tracks of the 1080 USF rip (the real
 #              game on lazyusf2) against seqrender, sample for sample; SKIP when tools/usf is not set up
+#   audio-cmds INFO (plan 15.14): every audio command the game queues (PORT_AUDIO_CMDLOG) through
+#              port/host/race_crystal_lake.input from a fresh dir against the real game's (n64ref --watch of
+#              AudioThread_QueueCmd's ring: port/audio/tools/race-cmds.golden.xz), aligned; prints the equal count
+#              and the differing blocks not in a known class (port/audio/tools/cmdlog-compare.py); never fails
 #   smoke      tenshoe headless for PORT_GATE_FRAMES (default 2000) frames from a clean dir:
 #              rc 0, state.log has every frame, no NaN / Inf in the rider fields (r<N>= pos, quat,
 #              speed; the camera's NaN / Inf count is printed, not gated: camTarget goes NaN at
@@ -271,6 +275,15 @@ start; if have seqrender; then
   start; u=$(timeout 300 python3 port/audio/tools/usf-compare --seqrender "$B/seqrender" --run32 "$RUN32" --rom "$ROM" \
       --seconds 20 --gate 2>"$LOG/usf.log" | tail -1)
   line usf INFO "${u:-usf-compare failed (see $LOG/usf.log)}"
+fi
+start; if have tenshoe; then
+  # the game's audio command stream against the real game's (plan 15.14).  INFO only, never fails the gate
+  AC="$LOG/audio-cmds"; rm -rf "$AC"; mkdir -p "$AC"
+  ( cd "$AC" && PORT_AUDIO_CMDLOG="$AC/cmd.bin" timeout 300 "$RUN32" "$B/tenshoe" --rom "$ROM" --sram "$AC/1080.sram" \
+      --input "$WT/port/host/race_crystal_lake.input" --frames 5179 >"$AC/out.log" 2>&1 )
+  u=$(timeout 300 python3 port/audio/tools/cmdlog-compare.py "$AC/cmd.bin" port/audio/tools/race-cmds.golden.xz \
+      --align --gate 2>"$AC/compare.log" | tail -1)
+  line audio-cmds INFO "${u:-cmdlog-compare failed (see $AC/compare.log)}"
 fi
 
 # ---- smoke: the game itself, headless, from a clean directory
