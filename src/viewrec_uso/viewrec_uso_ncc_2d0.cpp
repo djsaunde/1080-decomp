@@ -72,8 +72,14 @@ extern VrGameFlow gInputMgr_vrncc, gInputMgr_vr2d0;
 extern VrNode *sVrScreen;
 extern VrNode *sVrMenu;
 extern char vr_vt_node, vr_vt_proc, vr_vt_viewrec, vr_fontData, D_00000000;
+#ifdef PORT /* viewrec Bss 0x858 / 0x868, read by every options screen's drawGui (see viewrec_uso_ncc.cpp) */
+extern "C" float sVrPrimColour[4], sVrEnvColour[4];
+#define sPrimColour sVrPrimColour
+#define sEnvColour sVrEnvColour
+#else
 static float sPrimColour[4];
 static float sEnvColour[4];
+#endif
 #define ADDCHILD(o, x) (o)->addChild(x)
 
 static inline char *nodeCtor(char *o3) {

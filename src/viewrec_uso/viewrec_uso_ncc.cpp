@@ -100,8 +100,17 @@ extern "C" void GENNewRecordsProcess_update(VrProc *self) {
  * same static symbol (IDO_CODEGEN kit LX), and each access through its own block-scope reference
  * keeps uopt from CSEing the base, which gives the target's one `lui at` per pair of stores. The
  * splice renames this donor's .bss reloc to vr_resetColours_bss (pinned to 0x858). */
+#ifdef PORT /* the colours are viewrec Bss 0x858 / 0x868, which every options screen's drawGui hands to
+             * gui_setEnvPrimColor (sVrPrimColour / sVrEnvColour, aliases.ld): file-local statics here were private
+             * copies (GCC dropped them, being write-only), so the Options / Records title was drawn black where the
+             * N64 draws it white over magenta (port/tools/static-audit.py) */
+extern "C" float sVrPrimColour[4], sVrEnvColour[4];
+#define sPrimColour sVrPrimColour
+#define sEnvColour sVrEnvColour
+#else
 static float sPrimColour[4];
 static float sEnvColour[4];
+#endif
 
 /* 0x290: reset both colours to white (env green 0) */
 extern "C" void vr_resetColours() {
