@@ -26,6 +26,9 @@
 #include <unistd.h>
 
 #include <android/log.h>
+#include <dlfcn.h>
+#include <signal.h>
+#include <unwind.h>
 
 #include "SDL.h"
 
@@ -80,6 +83,63 @@ static void log_start(void) {
     setvbuf(stderr, NULL, _IONBF, 0);
     pthread_create(&t, NULL, log_thread, NULL);
     pthread_detach(t);
+}
+
+/* ---------------- fatal signals: written straight into 1080.log (the pipe's thread may not run again) --------
+ * TenshoeActivity shows that log at the next start (its crash report). wasm-rt's guard-page handler replaces the
+ * SIGSEGV / SIGBUS one once the game starts (those faults are reported as wasm traps, logged by wasm_main.c). */
+struct bt_state {
+    char *p, *end;
+    int n;
+};
+
+static _Unwind_Reason_Code bt_frame(struct _Unwind_Context *ctx, void *arg) {
+    struct bt_state *st = (struct bt_state *)arg;
+    uintptr_t pc = _Unwind_GetIP(ctx);
+    Dl_info info;
+    if (pc == 0 || st->n++ >= 32 || st->p >= st->end - 160) {
+        return _URC_END_OF_STACK;
+    }
+    if (dladdr((void *)pc, &info) && info.dli_fname != NULL) {
+        const char *f = strrchr(info.dli_fname, '/');
+        st->p += snprintf(st->p, (size_t)(st->end - st->p), "  #%02d pc %08lx %s (%s)\n", st->n - 1,
+                          (unsigned long)(pc - (uintptr_t)info.dli_fbase), f != NULL ? f + 1 : info.dli_fname,
+                          info.dli_sname != NULL ? info.dli_sname : "?");
+    } else {
+        st->p += snprintf(st->p, (size_t)(st->end - st->p), "  #%02d pc %p\n", st->n - 1, (void *)pc);
+    }
+    return _URC_NO_REASON;
+}
+
+static void on_fatal(int sig, siginfo_t *si, void *uc) {
+    static char buf[8192];
+    struct bt_state st;
+    (void)uc;
+    st.p = buf;
+    st.end = buf + sizeof(buf);
+    st.n = 0;
+    st.p += snprintf(st.p, sizeof(buf), "PORT: fatal signal %d (code %d) at %p\n", sig, si->si_code, si->si_addr);
+    _Unwind_Backtrace(bt_frame, &st);
+    if (sLogFile != NULL) {
+        ssize_t w = write(fileno(sLogFile), buf, (size_t)(st.p - buf));
+        (void)w;
+    }
+    __android_log_write(ANDROID_LOG_FATAL, "tenshoe", buf);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void fatal_handlers(void) {
+    static const int sigs[] = { SIGABRT, SIGILL, SIGFPE, SIGTRAP, SIGSEGV, SIGBUS };
+    struct sigaction sa;
+    size_t i;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = on_fatal;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    for (i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
+        sigaction(sigs[i], &sa, NULL);
+    }
 }
 
 /* ---------------- the ROM ---------------- */
@@ -233,6 +293,7 @@ int SDL_main(int argc, char *argv[]) {
         __android_log_print(ANDROID_LOG_ERROR, "tenshoe", "cannot use %s: %s", sFiles, strerror(errno));
     }
     log_start();
+    fatal_handlers();
     fprintf(stderr, "PORT: Android, data in %s, ROM folder %s\n", sFiles, sExt[0] ? sExt : "(none)");
     SDL_Init(SDL_INIT_EVENTS);
     if (!find_rom()) {
@@ -248,6 +309,14 @@ int SDL_main(int argc, char *argv[]) {
         game_thread(NULL);
     } else {
         pthread_join(t, &rc);
+    }
+    if ((int)(intptr_t)rc != 0) {
+        char msg[256];
+        fprintf(stderr, "PORT: the game stopped with code %d\n", (int)(intptr_t)rc);
+        usleep(300000); /* the log thread writes the last lines */
+        snprintf(msg, sizeof(msg), "The game stopped (code %d). Start the app again to see and copy the log.",
+                 (int)(intptr_t)rc);
+        alert(msg);
     }
     return (int)(intptr_t)rc;
 }

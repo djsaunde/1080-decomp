@@ -8,20 +8,116 @@
 package dev.djsaunde.tenshoe;
 
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.method.ScrollingMovementMethod;
+import android.widget.TextView;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileWriter;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 
 import org.libsdl.app.SDLActivity;
 
 public class TenshoeActivity extends SDLActivity {
     private static final int PICK_ROM = 1080;
     private static final long MAX_ROM = 64L << 20;
+
+    /* Crash reports (no adb needed): a "running" marker exists while the game is in the foreground (onResume ..
+     * onPause). If it is still there at the next start, the game died in the foreground: 1080.log (which SDL_main
+     * truncates at its start) is first moved to 1080-crash.log and shown with Copy / Share buttons. */
+    private boolean mCrashed;
+
+    private File marker() {
+        return new File(getFilesDir(), "running");
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        File m = marker();
+        if (m.exists()) {
+            File log = new File(getFilesDir(), "1080.log");
+            File crash = new File(getFilesDir(), "1080-crash.log");
+            crash.delete();
+            mCrashed = log.renameTo(crash);
+            m.delete();
+        }
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try (PrintWriter w = new PrintWriter(new FileWriter(new File(getFilesDir(), "1080.log"), true))) {
+                w.println("PORT: Java exception on thread " + t.getName() + ":");
+                e.printStackTrace(w);
+            } catch (Exception ignored) {
+            }
+            if (prev != null) {
+                prev.uncaughtException(t, e);
+            }
+        });
+        super.onCreate(savedInstanceState);
+        if (mCrashed) {
+            showCrashDialog();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        try {
+            marker().createNewFile();
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        marker().delete();
+        super.onPause();
+    }
+
+    private void showCrashDialog() {
+        String text;
+        try {
+            byte[] b = Files.readAllBytes(new File(getFilesDir(), "1080-crash.log").toPath());
+            int from = Math.max(0, b.length - 24000); /* the end of the log */
+            text = new String(b, from, b.length - from, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            text = "(no log: " + e.getMessage() + ")";
+        }
+        final String log = text;
+        TextView v = new TextView(this);
+        v.setText(log);
+        v.setTextIsSelectable(true);
+        v.setTextSize(11);
+        v.setPadding(32, 16, 32, 16);
+        v.setMaxLines(18);
+        v.setVerticalScrollBarEnabled(true);
+        v.setMovementMethod(new ScrollingMovementMethod());
+        new AlertDialog.Builder(this)
+            .setTitle("1080 Snowboarding stopped last time")
+            .setView(v)
+            .setPositiveButton("Copy log", (d, w) -> {
+                ClipboardManager cm = (ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(ClipData.newPlainText("1080.log", log));
+            })
+            .setNeutralButton("Share", (d, w) -> {
+                Intent i = new Intent(Intent.ACTION_SEND);
+                i.setType("text/plain");
+                i.putExtra(Intent.EXTRA_SUBJECT, "1080 Snowboarding crash log");
+                i.putExtra(Intent.EXTRA_TEXT, log);
+                startActivity(Intent.createChooser(i, "Share the log"));
+            })
+            .setNegativeButton("Close", null)
+            .show();
+    }
 
     @Override
     protected String[] getLibraries() {
