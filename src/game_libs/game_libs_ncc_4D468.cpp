@@ -27,7 +27,13 @@ extern char D_4D468_a2[];
 }
 struct E { E() {} char pad[0x78]; };
 void *operator new(unsigned int n, int al);
+#ifdef PORT /* the guard is bootup Bss 0x3CB00, which RcpMgr_service (game_libs_ncc_4D688.cpp) checks: one block,
+             * not a private static per donor (port/tools/static-audit.py) */
+extern "C" char port_bootup_bss[];
+#define sCanL (*(long long *)(port_bootup_bss + 0x3CB00))
+#else
 static long long sCanL;
+#endif
 struct S4D { int w0, w4, w8, wC; int w10; int w14; int w18; int w1C, w20, w24, w28, w2C; char pad30[0x14]; int w44; };
 inline void bind(int k, int h, int id) { if (0) { h = 0; } CALL(gl_osSetEventMesg)(k, h, id); }
 extern "C" S4D *RcpMgr_ctor(S4D *s) {

@@ -12,7 +12,14 @@ extern "C" {
 extern int gl_func_00000000(...);
 extern int gPolyFlags_3EEC4_5165C_arr[];
 }
+#ifdef PORT /* the pair is bootup Bss 0x3EEC8 (Sym 290, the gPolyGeomMode_3EEC8_* tokens that game_createMap,
+             * SnowBoarder_ctor, item_registerTemplates ... read): a file-local static was a private copy (dropped by
+             * GCC as write-only), so this virtual never cleared it (port/tools/static-audit.py) */
+extern "C" char port_bootup_bss[];
+#define s5165c ((int *)(port_bootup_bss + 0x3EEC8))
+#else
 static int s5165c[2];
+#endif
 extern "C" void CMod_staticInit(void) {
     int *p = gPolyFlags_3EEC4_5165C_arr;
     if ((unsigned)p == 0) {

@@ -27,7 +27,13 @@ extern int D_4D468_x, D_4D468_y, D_4D468_z;
 extern char gSysLib_4D468_w[];
 extern char D_4D468_a2[];
 }
+#ifdef PORT /* bootup Bss 0x3CB00, the guard RcpMgr_ctor (game_libs_ncc_4D468.cpp) sets: one block, not a private
+             * static per donor (port/tools/static-audit.py) */
+extern "C" char port_bootup_bss[];
+#define sG (*(long long *)(port_bootup_bss + 0x3CB00))
+#else
 static long long sG;
+#endif
 extern "C" void RcpMgr_loadTask_0004D354(RcpTask *task) {
     CALL(sys_writebackDCacheAll)(task);
     CALL(osSpTaskLoad)(&task->task);
