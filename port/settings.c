@@ -56,7 +56,7 @@ static const IntField kFields[] = {
     { "graphics", "msaa", F(msaa), NULL, "PORT_MSAA", ENV_INT, "anti-aliasing samples: 1 (off, N64), 2, 4, 8" },
     { "graphics", "fps", F(fps), NULL, "PORT_FPS", ENV_INT, "30 = the game's step (N64); 60, 120, ... = interpolated frames" },
     { "graphics", "scale_filter", F(scale_filter), NULL, "PORT_SCALE_FILTER", ENV_INT, "resolution scaling: 1 linear, 0 nearest" },
-    { "window", "scale", F(scale), NULL, "PORT_NATIVE_SCALE", ENV_SCALE, "window = scale x 320x240 (restart)" },
+    { "window", "scale", F(scale), NULL, "PORT_NATIVE_SCALE", ENV_SCALE, "window = scale x 240 lines, 16:9 with widescreen, else 4:3 (restart)" },
     { "window", "vsync", F(vsync), NULL, "PORT_NATIVE_VSYNC", ENV_INT, "0: the game's 30 Hz step paces the frames" },
     { "window", "fullscreen", F(fullscreen), NULL, NULL, ENV_NONE, "1: start fullscreen (F11 toggles)" },
     { "audio", "latency_ms", F(latency_ms), NULL, "PORT_NATIVE_LATENCY", ENV_LATENCY, "PulseAudio buffer (restart)" },
@@ -440,6 +440,12 @@ static void apply_env(PortSettings* s) {
         sEnvOver[i] = 1;
         sEnvName[i] = f->env;
     }
+}
+
+void port_settings_window_size(const PortSettings* s, unsigned* w, unsigned* h) {
+    const unsigned scale = s->scale > 1 ? (unsigned)s->scale : 1u;
+    *h = 240u * scale;
+    *w = s->widescreen ? (*h * 16u + 8u) / 9u : 320u * scale; /* 16:9 rounded: 1 = 427, 2 = 853, 3 = 1280 */
 }
 
 /* a pre-version-2 file the game wrote (settings.h): its extras at the old off values are the old defaults */

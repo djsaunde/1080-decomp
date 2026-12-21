@@ -1598,13 +1598,23 @@ bool port_fast3d_prewarm(double seconds) {
 bool port_fast3d_depth_ahead() {
     State* s = sState;
     Native& N = sNative;
-    if (s == nullptr || !N.async || !warm_on() || N.frameNo == 0 || N.gridFrame == N.frameNo) {
+    if (s == nullptr || !N.async || !warm_on() || N.frameNo == 0) {
         return false;
     }
-    /* plan 39: the depth grid of the frame drawn last, begun now (GPU work only); read back only if the next step
-     * reads depth (port_fast3d_depth_now: ReadbackGridDepth). That read then waits for nothing but the copy, where the
-     * grid made at the read waited for the frame and its redraws first. Nothing draws between this wait and the next
-     * step's reads, so it is the frame the reads would capture */
+    if (N.gridFrame == N.frameNo) {
+        /* plan 39: a depth reader is active (the sun): the grid captured with the frame is read back here, in the wait,
+         * instead of at the next step's first read (the read waits for the GPU's copy: 2-8 ms). The same grid, the
+         * same answers; the frame's other read-backs are completed with it, as port_fast3d_complete would */
+        if (s->gfx->mPendingDepthGrid && !s->gfx->mDepthGridAhead) {
+            s->gfx->FinishReadbacks();
+            return true;
+        }
+        return false;
+    }
+    /* plan 39: no reader: the depth grid of the frame drawn last is begun now (GPU work only) and read back only if
+     * the next step reads depth (port_fast3d_depth_now: ReadbackGridDepth): the first read of a scene with the sun
+     * then waits for the copy only, where the grid made at the read waited for the frame and its redraws first.
+     * Nothing draws between this wait and the next step's reads, so it is the frame the reads would capture */
     if (!s->gfx->ReadbackDepthGridAhead()) {
         return false;
     }

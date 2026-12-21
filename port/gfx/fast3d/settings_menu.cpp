@@ -150,9 +150,15 @@ void SettingsMenu::build(std::vector<Item>& v) {
             }
             break;
         case 1:
-            num("Window scale", "window.scale", &s->scale, 1, 8, 1, true, "The window = scale x 320x240 at start.")
-                ->fmt = [](int x) { return std::to_string(x) + "x (" + std::to_string(320 * x) + "x" +
-                                           std::to_string(240 * x) + ")"; };
+            num("Window scale", "window.scale", &s->scale, 1, 8, 1, true,
+                "The window at start: scale x 240 lines, 16:9 with widescreen, else 4:3.")
+                ->fmt = [s](int x) {
+                    PortSettings t = *s;
+                    t.scale = x;
+                    unsigned w, h;
+                    port_settings_window_size(&t, &w, &h);
+                    return std::to_string(x) + "x (" + std::to_string(w) + "x" + std::to_string(h) + ")";
+                };
             en("Vsync", "window.vsync", &s->vsync, { "Off", "On" }, false,
                "Off: the game's 30 Hz step paces the frames.");
             en("Fullscreen", "window.fullscreen", &s->fullscreen, { "Off", "On" }, false, "F11 also toggles it.");

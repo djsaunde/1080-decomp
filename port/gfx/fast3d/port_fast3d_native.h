@@ -98,8 +98,8 @@ bool port_fast3d_prewarm(double seconds);
  * game framebuffer at its size, MSAA resolve), a depth-grid read-back of it (the read-back objects and the GPU
  * pipeline the sun's first depth read would otherwise make), then the pre-warm list for up to `seconds`. Draws
  * nothing the game sees: the window holds a cleared (black) frame, the grid is not an answer */
-/* plan 39: in the loop's wait, after the step's last drawing: begin the depth grid of the frame (no wait), unless the
- * frame captured one; true if begun */
+/* plan 39: in the loop's wait, after the step's last drawing: read back the depth grid the frame captured (a depth
+ * reader is active), else begin one of the frame (no wait); true if either was done */
 bool port_fast3d_depth_ahead();
 void port_fast3d_warm_start(uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh, double seconds);
 bool port_fast3d_prewarm_save();

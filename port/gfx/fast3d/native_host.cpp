@@ -27,7 +27,7 @@
  *   PORT_NATIVE_MENU=0        no settings menu (F1)
  *   PORT_NATIVE_JS=PATH       the joystick (default /dev/input/js0, else the first evdev gamepad)
  *   PORT_NATIVE_FB_LOG=1      the read-back answers per frame
- *   PORT_NATIVE_SIZE=WxH      the window's size (default 320x240 x scale), e.g. 1280x720
+ *   PORT_NATIVE_SIZE=WxH      the window's size (default scale x 240 lines: 16:9 with widescreen, 4:3 without), e.g. 960x720
  *   PORT_NATIVE_PNG_INTERP=1  with PORT_NATIVE_PNG and an fps above 30: also DIR/native_sSTEP_fK.png, the
  *                             step's interpolated frames (K = 1 .. frames per step - 1)
  *   PORT_INTERP_LOG=1         the camera change per step (cut detection of the fps interpolation)
@@ -542,9 +542,9 @@ extern "C" unsigned port_native_open(void) {
     /* the settings file, then PORT_NATIVE_SCALE / VSYNC / MUTE / LATENCY / PORT_GFX_* over it (plan 27) */
     PortSettings* cfg = port_settings();
     const bool haveFile = port_settings_load(cfg, nullptr) != 0;
-    const int scale = std::max(1, cfg->scale);
     const int vsync = cfg->vsync;
-    uint32_t ww = 320u * scale, wh = 240u * scale;
+    unsigned ww = 0, wh = 0;
+    port_settings_window_size(cfg, &ww, &wh); /* 16:9 with widescreen (plan 39), 4:3 for the Original preset */
     if (env("PORT_NATIVE_SIZE")) {
         unsigned a = 0, b = 0;
         if (std::sscanf(env("PORT_NATIVE_SIZE"), "%ux%u", &a, &b) == 2 && a >= 160 && b >= 120) {
@@ -1012,6 +1012,8 @@ void depth_ahead() {
     const double t0 = sPerf.on ? live_now_s() : 0;
     if (port_fast3d_depth_ahead() && sPerf.on) {
         sPerf.it.prewarm += (live_now_s() - t0) * 1000.0;
+        PerfAcc counted; /* its read-back is in the wait, not in the next frame's render */
+        perf_take_readbacks(counted);
     }
 }
 

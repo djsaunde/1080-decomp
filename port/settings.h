@@ -19,7 +19,7 @@
  *   [graphics]          clip = 1, shade = n64|persp, filter = n64|linear|nearest, clear = 0,
  *                       widescreen = 1, hud_edges = 1, resolution = 0, msaa = 4, fps = 60, scale_filter = 1
  *                       (the rendering extras, plan 28), original = 0 (1: the Original N64 preset over them)
- *   [window]            scale = 3, vsync = 0, fullscreen = 0
+ *   [window]            scale = 3 (240 x scale lines; 16:9 with widescreen, else 4:3), vsync = 0, fullscreen = 0
  *   [audio]             latency_ms = 80, mute = 0, volume = 100
  *   [touch]             controls = 0 (Android 1), opacity = 50, size = 100 (only hosts built with PORT_TOUCH)
  *   [debug]             perf = 0
@@ -91,7 +91,8 @@ typedef struct PortSettings {
                        * (PORT_ORIGINAL; the PORT_* of a single value still wins). The menu clears it when one of them
                        * is changed. Default 0 */
     /* [window] */
-    int scale;      /* window = scale x 320x240: 3 (PORT_NATIVE_SCALE) */
+    int scale;      /* the window at start: scale x 240 lines, 16:9 with widescreen, else 4:3 (port_settings_window_size):
+                     * 3 = 1280x720 / 960x720 (PORT_NATIVE_SCALE) */
     int vsync;      /* 0 (PORT_NATIVE_VSYNC) */
     int fullscreen; /* 0: start windowed */
     /* [audio] */
@@ -135,6 +136,10 @@ int port_settings_is_original(const PortSettings* s);
  * fps = 30 are read as "unset" and take the new defaults. Any other value (fps = 120, msaa = 2, ...), and every
  * value of a hand-written file (no header) or of a version-2 file, is kept. */
 int port_settings_load(PortSettings* s, const char* path);
+/* the window's size at start (plan 39): scale x 240 lines high; 16:9 wide when widescreen is on (the default: 3 =
+ * 1280x720, so the wider view shows without fullscreen), 4:3 otherwise (widescreen = 0, the Original N64 preset:
+ * 3 = 960x720) */
+void port_settings_window_size(const PortSettings* s, unsigned* w, unsigned* h);
 /* write the file (NULL: the loaded path). Fields the environment overrides keep the file's value unless
  * the menu changed them (port_settings_touch). Returns 1 on success. */
 int port_settings_save(const PortSettings* s, const char* path);

@@ -17,7 +17,8 @@
 #   -b   a built PORT_LINK=ON port tree holding tenshoe (default: configured and built on first
 #        use in <monorepo>/tools/play/<worktree>/build-native, or build with --presenter: a few minutes)
 #   -r   the ROM (default <game repo>/baserom.z64)
-#   -s   window scale over 320x240 (default 3: 960x720, or the settings file's)
+#   -s   window scale: SCALE x 240 lines, 16:9 with widescreen (default 3: 1280x720, or the settings file's; 960x720
+#        with the Original N64 preset or widescreen = 0)
 #   -S   software GL (LIBGL_ALWAYS_SOFTWARE=1, llvmpipe) instead of the GPU: the fallback when the GPU
 #        path fails (no EGL config, "D3D12: Removing Device", a black or frozen window); slower
 #   -m   mute (no sound; the game's audio is still produced and drained)

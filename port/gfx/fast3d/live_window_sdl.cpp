@@ -75,6 +75,19 @@ bool LiveSDL::open(uint32_t width, uint32_t height, const char* title, int vsync
     if (hidden != nullptr && *hidden != '\0' && std::strcmp(hidden, "0") != 0) {
         flags |= SDL_WINDOW_HIDDEN;
     }
+#ifndef __ANDROID__
+    {
+        /* a window bigger than the display's usable area shrinks to fit it, its aspect kept (16:9 or 4:3, plan 39;
+         * as the X11 window) */
+        SDL_Rect ub;
+        if (SDL_GetDisplayUsableBounds(0, &ub) == 0 && ub.w > 0 && ub.h > 0 && (w > (uint32_t)ub.w || h > (uint32_t)ub.h)) {
+            const double f = std::min((double)ub.w / w, (double)ub.h / h);
+            const uint32_t w0 = w, h0 = h;
+            w = std::max<uint32_t>(320, (uint32_t)(w0 * f));
+            h = std::max<uint32_t>(240, (uint32_t)((double)w * h0 / w0));
+        }
+    }
+#endif
     win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, (int)w, (int)h, flags);
     if (win == nullptr) {
         std::fprintf(stderr, "%s: SDL_CreateWindow failed: %s\n", tag, SDL_GetError());

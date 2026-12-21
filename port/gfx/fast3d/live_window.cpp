@@ -141,10 +141,12 @@ bool LiveX11::open(uint32_t width, uint32_t height, const char* title, int vsync
     int scr = DefaultScreen(D);
     int mx, my, mw, mh;
     pick_monitor(D, scr, &mx, &my, &mw, &mh);
-    /* a window bigger than the monitor shrinks to fit it (4:3 kept; the frame is letterboxed anyway) */
-    while ((w > (uint32_t)mw || h > (uint32_t)mh) && w > 320) {
-        w -= 4;
-        h -= 3;
+    /* a window bigger than the monitor shrinks to fit it, its aspect kept (16:9 or 4:3, plan 39) */
+    if (w > (uint32_t)mw || h > (uint32_t)mh) {
+        const double f = std::min((double)mw / w, (double)mh / h);
+        const uint32_t w0 = w, h0 = h;
+        w = std::max<uint32_t>(320, (uint32_t)(w0 * f));
+        h = std::max<uint32_t>(240, (uint32_t)((double)w * h0 / w0));
     }
     int x = mx + std::max(0, (mw - (int)w) / 2), y = my + std::max(0, (mh - (int)h) / 2);
     win = XCreateSimpleWindow(D, RootWindow(D, scr), x, y, w, h, 0, BlackPixel(D, scr), BlackPixel(D, scr));
