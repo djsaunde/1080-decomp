@@ -4,7 +4,6 @@
 #include "touch_controls.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -53,10 +52,9 @@ const Place kPlaces[] = {
     { "r", "R", B_R, 1, 13, 82, 6, 170, 170, 180, -1 },
     { "start", "START", B_START, 1, 36, 88, 5, 170, 170, 180, -1 },
 };
-const double kTapMs = 70; /* a tapped button's shortest press (the game reads the pad at 30 Hz, slower when slow) */
-
-double now_s() {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+/* a tapped button's shortest press in polls: one game step's frames (fps / 30, plan 27.3) + 1 */
+int tap_polls() {
+    return std::max(1, (int)std::lround(port_settings()->fps / 30.0)) + 1;
 }
 const float kSlack = 1.25f;   /* a button's touch radius / its drawn radius */
 const float kKnob = 0.45f;    /* the stick's knob radius / its ring's */
@@ -279,7 +277,7 @@ void TouchControls::finger(int64_t id, Kind kind, float x, float y) {
                 }
             } else if (c != nullptr) {
                 mTapped |= c->bits;
-                mTapUntil = now_s() + kTapMs / 1000.0;
+                mTapPolls = tap_polls();
             } else if (stickFree && x < (float)mW * 0.5f) {
                 f.role = 1;
                 /* on the ring: the ring's centre is the origin (a fixed stick); elsewhere the thumb's landing point */
@@ -331,9 +329,6 @@ void TouchControls::poll() {
     PortTouchPad tp = {};
     mButtons = 0;
     mStickActive = false;
-    if (mTapped != 0 && now_s() >= mTapUntil) {
-        mTapped = 0;
-    }
     if (visible()) {
         mButtons = mTapped;
         const Ctl& st = mCtl[0];
@@ -359,6 +354,9 @@ void TouchControls::poll() {
         tp.stick_active = mStickActive ? 1 : 0;
         tp.axis_x = (int)std::lround(mStickX * 32767.0f);
         tp.axis_y = (int)std::lround(mStickY * 32767.0f); /* down positive, as a gamepad's */
+    }
+    if (mTapPolls > 0 && --mTapPolls == 0) {
+        mTapped = 0;
     }
     port_input_set_touch(&tp);
 }

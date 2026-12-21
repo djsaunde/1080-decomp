@@ -78,11 +78,12 @@ class TouchControls {
     bool mStickActive = false;
     float mStickX = 0, mStickY = 0; /* the stick's knob, -1..1 */
     unsigned short mButtons = 0;
-    /* buttons a finger went down on, held for at least kTapMs from then: a quick tap (down and up between two
-     * polls, or between two of the game's controller reads, which are slower than the polls at 60 fps) still
-     * reaches the game */
+    /* buttons a finger went down on, pressed for at least the next tap_polls() polls (one game step's polls + 1): a
+     * quick tap (down and up between two polls, or between two of the game's pad reads, one per 30 Hz step while
+     * the polls run at the frame rate) still reaches the game. Counted in polls, not time: a headless run's steps
+     * take no wall-clock time */
     unsigned short mTapped = 0;
-    double mTapUntil = 0; /* seconds, steady clock */
+    int mTapPolls = 0;
     /* GL */
     unsigned mProg = 0, mVao = 0, mVbo = 0;
     int mLocWin = -1;
