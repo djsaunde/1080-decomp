@@ -6,9 +6,12 @@ Needs Pillow + numpy:  uv run --with pillow --with numpy port/tools/n64ref/compa
   compare.py align  PORTDIR EMUDIR STEPS [--max-off 6]
       For each step S in STEPS (e.g. 300-400:10,700), the emulator step S+k (|k| <= max-off) that
       looks most like the port's frame S; prints the per-step best k and the score, and the median k.
-  compare.py score  PORTDIR EMUDIR STEPS [--off K]
+  compare.py score  PORTDIR EMUDIR STEPS [--off K] [--vi-line N]
       Per step: mean |difference| (0..255) of the two frames (160x120, blurred) and the per-channel
-      mean colour of each: a quick list of the steps that differ.
+      mean colour of each: a quick list of the steps that differ. --vi-line 1 compares the port's row y + 1
+      with n64ref's row y: n64ref's --fb frame starts at VI_ORIGIN, which 1080's VI mode (libultra's
+      LAN1, origin 640) puts one line into the colour image, while the port shows the colour image from its
+      row 0, so the default compares rows one line apart (the same framebuffer rows with --vi-line 1).
   compare.py sheet  OUT.png PORTDIR EMUDIR STEPS [--off K] [--cols 2] [--title T] [--diff]
       Side-by-side pairs: port (left) and N64 (right), labelled with the step (and a diff image with
       --diff).
@@ -71,10 +74,13 @@ def load(path):
     return _cache[path]
 
 
-def feat(path):
-    k = ("f", path)
+def feat(path, crop=None):
+    k = ("f", path, crop)
     if k not in _cache:
-        im = load(path).resize((160, 120), Image.BILINEAR).filter(ImageFilter.GaussianBlur(2))
+        im = load(path)
+        if crop is not None:
+            im = im.crop(crop)
+        im = im.resize((160, 120), Image.BILINEAR).filter(ImageFilter.GaussianBlur(2))
         _cache[k] = np.asarray(im, dtype=np.float32)
     return _cache[k]
 
@@ -107,7 +113,9 @@ def cmd_score(a):
     P, E = index_port(a.port), index_emu(a.emu)
     for s in parse_steps(a.steps):
         if s in P and s + a.off in E:
-            fp, fe = feat(P[s]), feat(E[s + a.off])
+            v = a.vi_line
+            fp = feat(P[s], (0, v, W, H) if v else None)
+            fe = feat(E[s + a.off], (0, 0, W, H - v) if v else None)
             mp, me = fp.reshape(-1, 3).mean(0), fe.reshape(-1, 3).mean(0)
             print(f"step {s:6d}: diff {np.abs(fp - fe).mean():6.2f}  port rgb {mp[0]:5.1f} {mp[1]:5.1f} {mp[2]:5.1f}"
                   f"  n64 rgb {me[0]:5.1f} {me[1]:5.1f} {me[2]:5.1f}")
@@ -151,6 +159,7 @@ def main():
     p = sp.add_parser("score")
     p.add_argument("port"), p.add_argument("emu"), p.add_argument("steps")
     p.add_argument("--off", type=int, default=0)
+    p.add_argument("--vi-line", type=int, default=0)
     p = sp.add_parser("sheet")
     p.add_argument("out"), p.add_argument("port"), p.add_argument("emu"), p.add_argument("steps")
     p.add_argument("--off", type=int, default=0)

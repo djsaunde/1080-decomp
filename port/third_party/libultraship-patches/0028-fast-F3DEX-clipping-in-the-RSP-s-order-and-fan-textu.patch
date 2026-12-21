@@ -1,0 +1,294 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: djsaunde <djsaunde@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:53:41 -0500
+Subject: [PATCH] fast: F3DEX clipping in the RSP's order and fan; textures
+ sampled at the pixel corner
+
+Two ways Fast3D's picture differed from the RDP's, found against 1080's RDP command
+stream and Z images (n64ref: angrylion RDP + cxd4 RSP).
+
+1. The clipped polygon's fan (patch 12). Patch 12 clipped against the planes near, -x,
+   +x, -y, +y and drew the polygon as a fan around the last vertex of its list. With
+   screen-space linear shading (patch 13) the pivot decides the colours inside the
+   polygon. The RSP clips in the order near, +y, +x, -y, -x and fans around the vertex
+   where the polygon leaves the inside of the last plane that cut it: all 52 clipped
+   polygons in the RDP streams of 5 steps (1080's title demo 700 / 4382, Training
+   1474 / 1589, Trick Attack 2729) follow that rule; a fixed list position, first or
+   last, in any plane order, misses some. 1080's Training: the slope in front of the
+   camera was ~25 levels darker than on the N64 (1466-1480).
+
+2. Texture sample position (GfxRenderingAPIOGL::SetTexelCorner, opt-in). The RDP
+   evaluates a triangle's attributes at each pixel's top-left corner (the span starts
+   at the edge's whole x, the scanline at its whole y); GL samples at the pixel's centre,
+   so the textures sat half a pixel up and left of the N64's. With the option the
+   fragment shader moves the texture coordinates by half a pixel to the corner with
+   their screen derivatives (uniform texel_corner, its y sign by the framebuffer's row
+   order). Half a pixel at every render size: the top-left pixel of each native pixel,
+   the one GetPixelDepth / the read-backs take, then samples where the RDP samples.
+   Rectangles keep patch 14's sampling: the interpreter tells the API when its triangles
+   are a rectangle's (SetDrawingRects, a flush when it changes) and the offset is 0 there.
+   1080: alpha-textured tree silhouettes in the Z image match the RDP's (Sun_measureVisibility
+   reads 9 depth pixels around the sun, so the Round 1 sun was dimmer than on the N64).
+---
+ include/fast/backends/gfx_opengl.h          |  7 ++++
+ include/fast/backends/gfx_rendering_api.h   |  3 ++
+ include/fast/interpreter.h                  |  1 +
+ src/fast/backends/gfx_opengl.cpp            | 24 +++++++++++
+ src/fast/interpreter.cpp                    | 46 ++++++++++++++++-----
+ src/fast/shaders/opengl/default.shader.glsl | 16 +++++--
+ 6 files changed, 82 insertions(+), 15 deletions(-)
+
+diff --git a/include/fast/backends/gfx_opengl.h b/include/fast/backends/gfx_opengl.h
+index 7179dd8..fa7c693 100644
+--- a/include/fast/backends/gfx_opengl.h
++++ b/include/fast/backends/gfx_opengl.h
+@@ -55,6 +55,7 @@ struct ShaderProgram {
+     GLint texture_width_location;
+     GLint texture_height_location;
+     GLint texture_filtering_location;
++    GLint texel_corner_location;
+     uint64_t id0, id1; // the ids it was built for (draw-state pre-warming)
+ };
+ 
+@@ -142,6 +143,11 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+     // ReadFramebufferToCPU quantizes to RGBA5551 with the RDP's magic-square dither, as the RDP writes a 16-bit
+     // colour image (default: truncation).
+     void SetFramebufferDither(bool dither);
++    // Sample a triangle's textures at the pixel's top-left corner, as the RDP evaluates its attributes there,
++    // instead of at the pixel's centre (set before the first shader is built). Rectangles already sample as the
++    // RDP (patch 14) and are left alone (SetDrawingRects).
++    void SetTexelCorner(bool corner);
++    void SetDrawingRects(bool rects) override;
+     void SetSrgbMode() override;
+     ImTextureID GetTextureById(int id) override;
+     // Asynchronous read-backs (gfx_rendering_api.h): a pixel-pack buffer and a fence each; the depth grid is copied
+@@ -216,6 +222,7 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+     float mCurrentNoiseScale = 0.0f;
+     FilteringMode mCurrentFilterMode = FILTER_THREE_POINT;
+     bool mFramebufferDither = false;
++    bool mDrawingRects = false;
+ 
+     GLint mMaxMsaaLevel = 1;
+     GLuint mPixelDepthRb = 0;
+diff --git a/include/fast/backends/gfx_rendering_api.h b/include/fast/backends/gfx_rendering_api.h
+index 93c70a7..6cc5d42 100644
+--- a/include/fast/backends/gfx_rendering_api.h
++++ b/include/fast/backends/gfx_rendering_api.h
+@@ -81,6 +81,9 @@ class GfxRenderingAPI {
+     virtual void SetSrgbMode() = 0;
+     virtual ImTextureID GetTextureById(int id) = 0;
+     virtual void SetCurrentPrimDepth(float depth) = 0;
++    // The interpreter's next triangles are a TEXRECT / FILLRECT's (true) or geometry (false); flushed before.
++    virtual void SetDrawingRects(bool rects) {
++    }
+ 
+     // Asynchronous read-backs, for a port that reads the frame back while it goes on drawing: Begin queues the copy
+     // and returns; Finish waits for the GPU only if it has not finished the copy yet, then converts. One of each kind
+diff --git a/include/fast/interpreter.h b/include/fast/interpreter.h
+index 6c3634e..8b2d4c2 100644
+--- a/include/fast/interpreter.h
++++ b/include/fast/interpreter.h
+@@ -523,6 +523,7 @@ class Interpreter {
+     // ratio is clipped here in clip space, as the F3DEX microcodes do, instead of being left to the GPU.
+     int ClipPolygon(const struct LoadedVertex* const in[3], struct LoadedVertex* buf, const struct LoadedVertex** out);
+     bool mRspClipping = false;
++    bool mDrawingRects = false; // the rendering API was told (SetDrawingRects) the batch is rectangles
+     int16_t mClipRatio = 2; // G_MW_CLIP (gSPClipRatio), the side planes are at +-ratio * w
+     // Persistent colour images (gfx_set_persistent_color_images): the N64 never clears a colour image by itself, so a
+     // pixel a frame leaves undrawn keeps what that framebuffer held when the game last drew into it (several frames
+diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
+index 523f514..99ec5a2 100644
+--- a/src/fast/backends/gfx_opengl.cpp
++++ b/src/fast/backends/gfx_opengl.cpp
+@@ -91,6 +91,13 @@ void GfxRenderingAPIOGL::SetPerDrawUniforms() {
+ 
+         GLint height[2] = { textures[mCurrentTextureIds[0]].height, textures[mCurrentTextureIds[1]].height };
+         glUniform1iv(mCurrentShaderProgram->texture_height_location, 2, height);
++
++        if (mCurrentShaderProgram->texel_corner_location >= 0) {
++            // the pixel's top-left corner: up is +y unless the framebuffer's rows run top-down (invertY)
++            const float h = mDrawingRects ? 0.0f : 0.5f;
++            glUniform2f(mCurrentShaderProgram->texel_corner_location, -h,
++                        mFrameBuffers[mCurrentFrameBuffer].invertY ? -h : h);
++        }
+     }
+ }
+ 
+@@ -269,6 +276,21 @@ void GfxRenderingAPIOGL::SetFramebufferDither(bool dither) {
+     mFramebufferDither = dither;
+ }
+ 
++// The RDP evaluates a triangle's attributes at each pixel's top-left corner (the span starts at the edge's whole
++// x, the scanline at its whole y), GL at the pixel's centre: at the native size the texture image sat half a pixel
++// up and left of the N64's. The shader moves the texture coordinates to the corner of the pixel it draws, with
++// their screen derivatives: half a pixel at any render size, so that the top-left pixel of each native pixel (the
++// one a depth / colour read-back takes) samples where the RDP samples.
++static bool sTexelCorner = false;
++
++void GfxRenderingAPIOGL::SetTexelCorner(bool corner) {
++    sTexelCorner = corner;
++}
++
++void GfxRenderingAPIOGL::SetDrawingRects(bool rects) {
++    mDrawingRects = rects;
++}
++
+ #ifdef USE_OPENGLES
+ // OpenGL ES 3.0: three desktop features Fast3D relies on are extensions there. Without them the far plane is clamped in
+ // the vertex shader instead of by GL_DEPTH_CLAMP, mirror-clamp falls back to mirrored repeat, and depth is read through
+@@ -355,6 +377,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
+         { "SHADER_NOISE", SHADER_NOISE },
+         { "o_three_point_filtering", mCurrentFilterMode == FILTER_THREE_POINT },
+         { "screen_linear", sAffineShading },
++        { "texel_corner", sTexelCorner },
+         { "append_formula", (InvokeFunc)append_formula },
+ #ifdef __APPLE__
+         { "GLSL_VERSION", "#version 410 core" },
+@@ -617,6 +640,7 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
+     prg->frameCountLocation = glGetUniformLocation(shader_program, "frame_count");
+     prg->noiseScaleLocation = glGetUniformLocation(shader_program, "noise_scale");
+     prg->prim_depth_location = glGetUniformLocation(shader_program, "prim_depth");
++    prg->texel_corner_location = glGetUniformLocation(shader_program, "texel_corner");
+     prg->texture_width_location = glGetUniformLocation(shader_program, "texture_width");
+     prg->texture_height_location = glGetUniformLocation(shader_program, "texture_height");
+     prg->texture_filtering_location = glGetUniformLocation(shader_program, "texture_filtering");
+diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
+index 585a9ac..c6dde30 100644
+--- a/src/fast/interpreter.cpp
++++ b/src/fast/interpreter.cpp
+@@ -2046,14 +2046,16 @@ bool Interpreter::RectInsideTexture(struct LoadedVertex* const v_arr[3], uint32_
+ }
+ 
+ // Clips a triangle the way the F3DEX microcodes do: in clip space, against the near plane (z = -w) and the four
+-// side planes at the clip ratio (x, y = +-ratio * w); there is no far plane. A new vertex takes the position, texture
+-// coordinates and colour of its edge at the crossing, linearly in clip space; its fog factor is computed again from
+-// its own z / w, as for a loaded vertex. Returns the polygon's vertex count (0 if nothing is left) in out[].
++// side planes at the clip ratio (x, y = +-ratio * w); there is no far plane. The planes go in the RSP's order: near,
++// +y, +x, -y, -x. A new vertex takes the position, texture coordinates and colour of its edge at the crossing,
++// linearly in clip space; its fog factor is computed again from its own z / w, as for a loaded vertex. Returns the
++// polygon's vertex count (0 if nothing is left) in out[], the fan's pivot first.
+ int Interpreter::ClipPolygon(const LoadedVertex* const in[3], LoadedVertex* buf, const LoadedVertex** out) {
+     const LoadedVertex* poly[2][10];
+     int n = 3;
+     int cur = 0;
+     int used = 0;
++    const LoadedVertex* pivot = nullptr;
+     const float r = (float)mClipRatio;
+     for (int i = 0; i < 3; i++) {
+         poly[0][i] = in[i];
+@@ -2064,18 +2066,19 @@ int Interpreter::ClipPolygon(const LoadedVertex* const in[3], LoadedVertex* buf,
+                 case 0:
+                     return v->z + v->w; // near
+                 case 1:
+-                    return r * v->w + v->x;
++                    return r * v->w - v->y; // +y
+                 case 2:
+-                    return r * v->w - v->x;
++                    return r * v->w - v->x; // +x
+                 case 3:
+-                    return r * v->w + v->y;
++                    return r * v->w + v->y; // -y
+                 default:
+-                    return r * v->w - v->y;
++                    return r * v->w + v->x; // -x
+             }
+         };
+         const LoadedVertex** src = poly[cur];
+         const LoadedVertex** dst = poly[cur ^ 1];
+         int m = 0;
++        const LoadedVertex* exit_v = nullptr; // the crossing where the polygon leaves this plane's side
+         for (int i = 0; i < n; i++) {
+             const LoadedVertex* a = src[i];
+             const LoadedVertex* b = src[(i + 1) % n];
+@@ -2102,6 +2105,9 @@ int Interpreter::ClipPolygon(const LoadedVertex* const in[3], LoadedVertex* buf,
+                 }
+                 c->clip_rej = 0;
+                 dst[m++] = c;
++                if (da >= 0) {
++                    exit_v = c;
++                }
+             }
+             if (m >= 10) {
+                 break;
+@@ -2112,12 +2118,24 @@ int Interpreter::ClipPolygon(const LoadedVertex* const in[3], LoadedVertex* buf,
+         if (n < 3) {
+             return 0;
+         }
++        if (exit_v != nullptr) {
++            pivot = exit_v;
++        }
++    }
++    // The RSP draws the clipped polygon as a fan. With screen-space linear shading the pivot matters (each fan
++    // triangle interpolates only its own corners). F3DEX's pivot is the vertex where the polygon leaves the inside
++    // of the last plane that cut it (planes in the order above): every clipped polygon of 1080's RDP command
++    // streams at 5 steps (title demo, Training, Trick Attack; 52 polygons) is fanned that way, while a fixed
++    // position in the list (first or last, in any plane order) misses some; the wrong pivot left Training's
++    // near slope ~25 levels too dark.
++    int k = n - 1;
++    for (int i = 0; i < n; i++) {
++        if (poly[cur][i] == pivot) {
++            k = i;
++        }
+     }
+-    // The RSP draws the clipped polygon as a fan around its last vertex. With screen-space linear shading the
+-    // pivot matters (each fan triangle interpolates only its own corners); the first vertex as pivot measured
+-    // up to 16 levels off the N64 on 1080's near-camera slopes (title demo 4372-4391), the last one matches.
+     for (int i = 0; i < n; i++) {
+-        out[i] = poly[cur][(i + n - 1) % n];
++        out[i] = poly[cur][(k + i) % n];
+     }
+     return n;
+ }
+@@ -2174,6 +2192,12 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
+         }
+     }
+ 
++    if (is_rect != mDrawingRects) {
++        Flush();
++        mRapi->SetDrawingRects(is_rect);
++        mDrawingRects = is_rect;
++    }
++
+     // RSP clipping: the polygon left of the triangle, drawn as a fan below
+     LoadedVertex clip_buf[16];
+     const LoadedVertex* clip_poly[10] = { v1, v2, v3 };
+diff --git a/src/fast/shaders/opengl/default.shader.glsl b/src/fast/shaders/opengl/default.shader.glsl
+index c444ecc..aa60b2b 100644
+--- a/src/fast/shaders/opengl/default.shader.glsl
++++ b/src/fast/shaders/opengl/default.shader.glsl
+@@ -167,6 +167,9 @@
+     uniform int texture_width[2];
+     uniform int texture_height[2];
+     uniform int texture_filtering[2];
++    @if(texel_corner)
++    uniform vec2 texel_corner;
++    @end
+ 
+     #define TEX_OFFSET(off) @{texture}(tex, texCoord - off / texSize)
+     #define WRAP(x, low, high) clamp((x), (low), (high))
+@@ -222,16 +225,21 @@
+                 @{t = o_clamp[i][1]}
+ 
+                 vec2 texSize@{i} = TEX_SIZE(@{i});
++                @if(texel_corner)
++                    vec2 vTexCoordC@{i} = vTexCoord@{i} + dFdx(vTexCoord@{i}) * texel_corner.x + dFdy(vTexCoord@{i}) * texel_corner.y;
++                @else
++                    vec2 vTexCoordC@{i} = vTexCoord@{i};
++                @end
+ 
+                 @if(!s && !t)
+-                    vec2 vTexCoordAdj@{i} = vTexCoord@{i};
++                    vec2 vTexCoordAdj@{i} = vTexCoordC@{i};
+                 @else
+                     @if(s && t)
+-                        vec2 vTexCoordAdj@{i} = clamp(vTexCoord@{i}, 0.5 / texSize@{i}, vec2(vTexClampS@{i}, vTexClampT@{i}));
++                        vec2 vTexCoordAdj@{i} = clamp(vTexCoordC@{i}, 0.5 / texSize@{i}, vec2(vTexClampS@{i}, vTexClampT@{i}));
+                     @elseif(s)
+-                        vec2 vTexCoordAdj@{i} = vec2(clamp(vTexCoord@{i}.s, 0.5 / texSize@{i}.s, vTexClampS@{i}), vTexCoord@{i}.t);
++                        vec2 vTexCoordAdj@{i} = vec2(clamp(vTexCoordC@{i}.s, 0.5 / texSize@{i}.s, vTexClampS@{i}), vTexCoordC@{i}.t);
+                     @else
+-                        vec2 vTexCoordAdj@{i} = vec2(vTexCoord@{i}.s, clamp(vTexCoord@{i}.t, 0.5 / texSize@{i}.t, vTexClampT@{i}));
++                        vec2 vTexCoordAdj@{i} = vec2(vTexCoordC@{i}.s, clamp(vTexCoordC@{i}.t, 0.5 / texSize@{i}.t, vTexClampT@{i}));
+                     @end
+                 @end
+ 

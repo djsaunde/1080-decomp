@@ -9,6 +9,9 @@
  *                            patch 0013).
  *   PORT_GFX_FILTER=linear   GL bilinear for the game's bilinear textures; =nearest; default (n64): the RDP's
  *                            3-point filter (LUS FILTER_THREE_POINT, the shader's filter3point).
+ *   PORT_GFX_TEXEL=center    sample a triangle's textures at the pixel's centre (GL's). Default: at its top-left
+ *                            corner, where the RDP evaluates them (patch 0028; the RDP's alpha-textured tree
+ *                            silhouettes, which the sun's depth reads see).
  *   PORT_GFX_CLEAR=1         clear the frame to black before every frame (LUS). Default 0: the N64 framebuffers
  *                            persist (patch 0017): each frame-sized colour image (G_SETCIMG address) keeps its
  *                            own target, and a frame is drawn over what that framebuffer last held, as the RDP
@@ -54,6 +57,9 @@ static inline void port_fast3d_n64_rapi(Fast::GfxRenderingAPIOGL* rapi) {
     rapi->SetTextureFilter(mode);
     /* read-backs quantize like the RDP's 16-bit colour image (patch 0016): the Fader's screen feedback */
     rapi->SetFramebufferDither(true);
+    /* triangles sample their textures at the pixel's corner, as the RDP (patch 0028); PORT_GFX_TEXEL=center: GL's */
+    const char* texel = std::getenv("PORT_GFX_TEXEL");
+    rapi->SetTexelCorner(texel == nullptr || std::strcmp(texel, "center") != 0);
 }
 
 /* after Interpreter::Init and gfx_set_target_ucode */
