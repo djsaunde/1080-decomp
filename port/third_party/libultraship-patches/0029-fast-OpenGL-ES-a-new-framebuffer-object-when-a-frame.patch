@@ -1,0 +1,89 @@
+From 24fab211fdde0a4e68f8647935f4d6d84490a58c Mon Sep 17 00:00:00 2001
+From: djsaunde <djsaunde@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:54:59 -0500
+Subject: [PATCH] fast: OpenGL ES: a new framebuffer object when a
+ framebuffer's MSAA level changes
+
+Turning MSAA off in the port's settings menu (4 -> 1, the Original N64 preset) left the game framebuffer
+GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE on the Android emulator's OpenGL ES (a black picture until MSAA was turned
+on again). UpdateFramebufferParameters re-specifies the attached colour texture / renderbuffer and the depth
+renderbuffer in place, which ES allows, but that GLES kept a multisampled attachment, whether the depth
+renderbuffer was re-attached or replaced by a new one. On ES a changed sample count now gets a new framebuffer
+object and depth renderbuffer, attached afresh. A framebuffer that is incomplete after a change is logged (a few
+times) with its attachments. Desktop GL: unchanged.
+---
+ src/fast/backends/gfx_opengl.cpp | 51 ++++++++++++++++++++++++++++++++
+ 1 file changed, 51 insertions(+)
+
+diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
+index 885f44c..8b44536 100644
+--- a/src/fast/backends/gfx_opengl.cpp
++++ b/src/fast/backends/gfx_opengl.cpp
+@@ -1301,6 +1301,35 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
+ 
+     glBindFramebuffer(GL_FRAMEBUFFER, fb.fbo);
+ 
++#ifdef USE_OPENGLES
++    if (fb_id != 0 && fb.msaa_level != 0 && fb.msaa_level != msaa_level) {
++        // another sample count (MSAA changed in the menu): a new framebuffer object and depth renderbuffer, attached
++        // afresh. Re-attaching in the old one is legal ES, but the Android emulator's GLES left it
++        // GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE after MSAA 4 -> 1 (a black picture), whatever was re-attached
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        glDeleteFramebuffers(1, &fb.fbo);
++        glDeleteRenderbuffers(1, &fb.rbo);
++        glGenFramebuffers(1, &fb.fbo);
++        glGenRenderbuffers(1, &fb.rbo);
++        glBindFramebuffer(GL_FRAMEBUFFER, fb.fbo);
++        fb.has_depth_buffer = false; // the depth storage and attachment below
++        if (msaa_level <= 1) {
++            glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
++            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
++            glBindTexture(GL_TEXTURE_2D, 0);
++            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb.clrbuf, 0);
++        } else {
++            glBindRenderbuffer(GL_RENDERBUFFER, fb.clrbufMsaa);
++            glRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_level, GL_RGB8, width, height);
++            glBindRenderbuffer(GL_RENDERBUFFER, 0);
++            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, fb.clrbufMsaa);
++        }
++        fb.width = width; // the colour is done
++        fb.height = height;
++        fb.msaa_level = msaa_level;
++    }
++#endif
++
+     if (fb_id != 0) {
+         if (fb.width != width || fb.height != height || fb.msaa_level != msaa_level) {
+             if (msaa_level <= 1) {
+@@ -1332,6 +1361,28 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width,
+         } else if (fb.has_depth_buffer && !has_depth_buffer) {
+             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+         }
++#ifdef USE_OPENGLES
++        if (fb.width != width || fb.height != height || fb.msaa_level != msaa_level ||
++            fb.has_depth_buffer != has_depth_buffer) {
++            // a framebuffer the driver will not draw into gives a black picture: say so in the log (a few times)
++            const GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++            static int logged;
++            if (st != GL_FRAMEBUFFER_COMPLETE && logged++ < 8) {
++                GLint ct = 0, dt = 0, ds = -1;
++                glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                                                      GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &ct);
++                glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
++                                                      GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &dt);
++                glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
++                glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &ds);
++                glBindRenderbuffer(GL_RENDERBUFFER, 0);
++                fprintf(stderr,
++                        "fast: framebuffer %d (%ux%u, MSAA %u -> %u) is incomplete: 0x%x (colour 0x%x, depth 0x%x, "
++                        "%d samples)\n",
++                        fb_id, width, height, fb.msaa_level, msaa_level, st, ct, dt, ds);
++            }
++        }
++#endif
+     }
+ 
+     fb.width = width;
+-- 
+2.34.1
+
