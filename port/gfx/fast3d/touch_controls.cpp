@@ -4,6 +4,7 @@
 #include "touch_controls.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -52,6 +53,11 @@ const Place kPlaces[] = {
     { "r", "R", B_R, 1, 13, 82, 6, 170, 170, 180, -1 },
     { "start", "START", B_START, 1, 36, 88, 5, 170, 170, 180, -1 },
 };
+const double kTapMs = 70; /* a tapped button's shortest press (the game reads the pad at 30 Hz, slower when slow) */
+
+double now_s() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 const float kSlack = 1.25f;   /* a button's touch radius / its drawn radius */
 const float kKnob = 0.45f;    /* the stick's knob radius / its ring's */
 
@@ -271,7 +277,10 @@ void TouchControls::finger(int64_t id, Kind kind, float x, float y) {
                 if (menu != nullptr) {
                     menu->toggle();
                 }
-            } else if (c == nullptr && stickFree && x < (float)mW * 0.5f) {
+            } else if (c != nullptr) {
+                mTapped |= c->bits;
+                mTapUntil = now_s() + kTapMs / 1000.0;
+            } else if (stickFree && x < (float)mW * 0.5f) {
                 f.role = 1;
                 /* on the ring: the ring's centre is the origin (a fixed stick); elsewhere the thumb's landing point */
                 if (std::hypot(x - st.x, y - st.y) > st.r) {
@@ -322,7 +331,11 @@ void TouchControls::poll() {
     PortTouchPad tp = {};
     mButtons = 0;
     mStickActive = false;
+    if (mTapped != 0 && now_s() >= mTapUntil) {
+        mTapped = 0;
+    }
     if (visible()) {
+        mButtons = mTapped;
         const Ctl& st = mCtl[0];
         for (const Finger& f : mFingers) {
             if (f.role == 1) {

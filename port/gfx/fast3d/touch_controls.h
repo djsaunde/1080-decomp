@@ -78,6 +78,11 @@ class TouchControls {
     bool mStickActive = false;
     float mStickX = 0, mStickY = 0; /* the stick's knob, -1..1 */
     unsigned short mButtons = 0;
+    /* buttons a finger went down on, held for at least kTapMs from then: a quick tap (down and up between two
+     * polls, or between two of the game's controller reads, which are slower than the polls at 60 fps) still
+     * reaches the game */
+    unsigned short mTapped = 0;
+    double mTapUntil = 0; /* seconds, steady clock */
     /* GL */
     unsigned mProg = 0, mVao = 0, mVbo = 0;
     int mLocWin = -1;
