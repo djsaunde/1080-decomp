@@ -1,5 +1,5 @@
-1080 Snowboarding - PC port, macOS build (Apple Silicon; macOS 11 or later)
-==========================================================================
+1080 Snowboarding - PC port, macOS build (universal: Apple Silicon and Intel; macOS 10.15 or later)
+====================================================================================================
 
 No game data is included. You need your own 1080 Snowboarding (USA, 1.0) cartridge dump.
 
@@ -55,4 +55,8 @@ Command line (optional; Terminal)
   1080.app/Contents/MacOS/1080 --rom PATH --frames N --trace LOG    the headless test mode of the Linux build
 
 How it works: the game is compiled to WebAssembly (a 32-bit data model, as on the N64) and translated to C with
-wasm2c, then built natively for arm64. Rendering is OpenGL 4.1 (libultraship's Fast3D), sound and input SDL2.
+wasm2c, then built natively for both arm64 and x86_64 (one universal app: Apple Silicon Macs run the arm64 code,
+Intel Macs the x86_64 code; no Rosetta needed). Rendering is OpenGL 4.1 (libultraship's Fast3D), sound and input
+SDL2. Intel Macs: any Mac that runs macOS 10.15 has a 4.1 GPU driver (Intel HD / Iris, AMD Radeon, NVIDIA); on
+older integrated GPUs (HD 4000 / 5000, Iris 5100) turn off "anti-aliasing" or "60 fps" in F1 > Graphics if the
+game is not smooth.

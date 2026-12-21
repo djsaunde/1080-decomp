@@ -58,7 +58,7 @@ CI publishes a download for each platform:
 |---|---|---|
 | Linux x86-64 | `tenshoe-linux-x86_64` ([Build & Report](https://github.com/djsaunde/1080-decomp/actions/workflows/build.yml)) | below |
 | Windows | `tenshoe-windows-i686` (Build & Report) | `port/win32/README-windows.txt` |
-| macOS (Apple Silicon) | `1080-pc-macos-arm64` (macOS port) | `port/wasm/macos/README-macos.txt` |
+| macOS (Apple Silicon + Intel, 10.15+) | `1080-pc-macos-universal` (macOS port) | `port/wasm/macos/README-macos.txt` |
 | Android (arm64) | `1080-snowboarding-android-arm64` (Android port) | `port/android/README-android.txt` |
 
 **Linux:** extract the archive and put your ROM next to `tenshoe` as `baserom.z64`. You need X11 or Xwayland, EGL and OpenGL (`libx11-6 libegl1 libgl1`), plus `libpulse0` for sound. Then run:
