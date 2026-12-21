@@ -34,12 +34,14 @@ if(APPLE)
   list(APPEND _native_defs PORT_SDL SDL_MAIN_HANDLED)
   # SDL2 linked in when the install has the static library (Homebrew's has): one executable in the .app, no
   # dylib to bundle and re-path
+  # (CI: a universal arm64 + x86_64 static SDL2 built from source, so the app runs on Intel Macs too)
   if(TARGET SDL2::SDL2-static)
-    set(_native_libs SDL2::SDL2-static "-framework OpenGL")
+    set(_sdltgt SDL2::SDL2-static)
   else()
-    set(_native_libs SDL2::SDL2 "-framework OpenGL")
+    set(_sdltgt SDL2::SDL2)
   endif()
-  get_target_property(_sdlinc SDL2::SDL2 INTERFACE_INCLUDE_DIRECTORIES)
+  set(_native_libs ${_sdltgt} "-framework OpenGL")
+  get_target_property(_sdlinc ${_sdltgt} INTERFACE_INCLUDE_DIRECTORIES)
   if(_sdlinc)
     foreach(_d ${_sdlinc}) # live_*.cpp include <SDL2/SDL.h>: the parent of SDL2's own include dir
       get_filename_component(_p "${_d}" DIRECTORY)

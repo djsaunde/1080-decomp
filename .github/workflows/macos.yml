@@ -1,9 +1,12 @@
 name: macOS port
 
-# plan section 30: the macOS build (Apple Silicon). The game is built as wasm32 with wasi-sdk, translated to C by
-# wasm2c (WABT, built here from its release source), and compiled natively with the SDL2 / OpenGL host; the
-# artifact is a zipped 1080.app + README.txt. No ROM in CI: the checks are the build, the wasm2c module running
-# on the runner (a run without a ROM must end with the "cannot read the ROM" message), and the app bundle.
+# plan section 30: the macOS build, a universal app (Apple Silicon + Intel). The game is built as wasm32 with
+# wasi-sdk, translated to C by wasm2c (WABT, built here from its release source), and compiled natively with the
+# SDL2 / OpenGL host twice (arm64 and x86_64, macOS 10.15+, against a universal static SDL2 built here), joined
+# with lipo; the artifact is a zipped 1080.app + README.txt. No ROM in CI: the checks are the build, each slice of
+# the wasm2c module running (a run without a ROM must end with the "cannot read the ROM" message): arm64 natively
+# and x86_64 under Rosetta on the arm64 runner, x86_64 natively on an Intel runner, plus a GL 4.1 core / 4x MSAA
+# context probe on both where the runner has a display.
 on:
   push:
     branches: [port-macos-ci, main]
@@ -19,6 +22,8 @@ concurrency:
 env:
   WASI_SDK_VERSION: "25"
   WABT_VERSION: "1.0.36"
+  SDL2_VERSION: "2.32.10"
+  MACOSX_MIN: "10.15" # Catalina: every Mac with a 4.1 core GL driver that still gets a supported macOS
 
 jobs:
   macos-port:
@@ -26,8 +31,37 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install ninja and SDL2
-        run: brew install ninja sdl2
+      - name: Install ninja
+        run: brew install ninja
+
+      - name: Rosetta (to run the x86_64 slice here)
+        run: |
+          arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+          arch -x86_64 /usr/bin/true && echo "Rosetta: ok"
+
+      - name: Cache the universal SDL2
+        id: sdl2-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sdl2
+          key: sdl2-${{ env.SDL2_VERSION }}-universal-${{ env.MACOSX_MIN }}-static
+
+      - name: Build SDL2 (static, arm64 + x86_64)
+        if: steps.sdl2-cache.outputs.cache-hit != 'true'
+        run: |
+          T="${{ runner.temp }}"; cd "$T"
+          curl -sSfL -o sdl2.tgz "https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-${SDL2_VERSION}.tar.gz"
+          tar xzf sdl2.tgz
+          cmake -S "SDL2-${SDL2_VERSION}" -B sdl2-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_MIN" \
+                -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DCMAKE_INSTALL_PREFIX="$T/sdl2" > sdl2-cfg.log
+          cmake --build sdl2-build -j3 > sdl2-build.log 2>&1 || { tail -40 sdl2-build.log; exit 1; }
+          cmake --install sdl2-build > /dev/null
+
+      - name: SDL2 install
+        run: |
+          echo "SDL2_PREFIX=${{ runner.temp }}/sdl2" >> "$GITHUB_ENV"
+          lipo -info "${{ runner.temp }}/sdl2/lib/libSDL2.a"
 
       - name: Fetch wasi-sdk, build wasm2c, fetch libultraship
         run: |
@@ -51,34 +85,101 @@ jobs:
           cmake --build build-wasm -j3 > wasm-build.log 2>&1 || { grep -m30 -E 'error|FAILED' wasm-build.log | sed 's/^/::error::/'; tail -30 wasm-build.log; exit 1; }
           tail -3 wasm-build.log
 
-      - name: Build the native host (arm64, SDL2 + OpenGL)
+      - name: Build the native host (arm64 and x86_64, SDL2 + OpenGL) and join them
         run: |
-          cmake -S port/wasm/host -B build-host -G Ninja -DW2C_DIR="$PWD/build-wasm/w2c" -DWASM2C_RT_DIR="$WASM2C_RT" \
-                -DWASM_HOST_NATIVE=ON -DSDL2_DIR="$(brew --prefix sdl2)/lib/cmake/SDL2" > host-cfg.log 2>&1 \
-            || { grep -m20 -iE 'error' host-cfg.log | sed 's/^/::error::/'; cat host-cfg.log; exit 1; }
-          cmake --build build-host -j3 -- -k 0 > host-build.log 2>&1 || {
-            echo "::error::undefined: $(grep -o '"_[A-Za-z0-9_]*"' host-build.log | sort -u | tr '\n' ' ' | cut -c1-900)"
-            grep -m8 -E 'error:|FAILED' host-build.log | sed 's/^/::error::/'; tail -60 host-build.log; exit 1; }
-          tail -3 host-build.log
+          for A in arm64 x86_64; do
+            cmake -S port/wasm/host -B build-host-$A -G Ninja -DW2C_DIR="$PWD/build-wasm/w2c" -DWASM2C_RT_DIR="$WASM2C_RT" \
+                  -DWASM_HOST_NATIVE=ON -DSDL2_DIR="$SDL2_PREFIX/lib/cmake/SDL2" -DCMAKE_OSX_ARCHITECTURES=$A \
+                  -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_MIN" > host-cfg-$A.log 2>&1 \
+              || { grep -m20 -iE 'error' host-cfg-$A.log | sed 's/^/::error::/'; cat host-cfg-$A.log; exit 1; }
+            cmake --build build-host-$A -j3 -- -k 0 > host-build-$A.log 2>&1 || {
+              echo "::error::$A undefined: $(grep -o '"_[A-Za-z0-9_]*"' host-build-$A.log | sort -u | tr '\n' ' ' | cut -c1-900)"
+              grep -m8 -E 'error:|FAILED' host-build-$A.log | sed "s/^/::error::$A: /"; tail -60 host-build-$A.log; exit 1; }
+            tail -2 host-build-$A.log
+          done
+          mkdir -p build-host
+          lipo -create -output build-host/tenshoe build-host-arm64/tenshoe build-host-x86_64/tenshoe
+          lipo -info build-host/tenshoe
           file build-host/tenshoe
+          for A in arm64 x86_64; do
+            echo "== $A: minimum macOS"; otool -arch $A -l build-host/tenshoe | grep -A4 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX' | grep -E 'minos|version|platform'
+          done
           otool -L build-host/tenshoe
+          test "$(lipo -archs build-host/tenshoe)" = "x86_64 arm64" -o "$(lipo -archs build-host/tenshoe)" = "arm64 x86_64"
 
-      - name: Run check (no ROM in CI)
+      - name: Build the GL probe (universal)
         run: |
-          set +e
-          ./build-host/tenshoe --rom /nonexistent.z64 --frames 1 > run.log 2>&1; rc=$?
-          cat run.log
-          set -e
-          test $rc -ne 0
-          grep -q "cannot read the ROM" run.log
+          clang -O1 -arch arm64 -arch x86_64 -mmacosx-version-min="$MACOSX_MIN" port/wasm/macos/gl-probe.c \
+                $("$SDL2_PREFIX/bin/sdl2-config" --cflags --static-libs) -framework OpenGL -o build-host/gl-probe
+          lipo -info build-host/gl-probe
+
+      - name: Run check, each slice (no ROM in CI; x86_64 under Rosetta)
+        run: |
+          for A in arm64 x86_64; do
+            set +e
+            arch -$A ./build-host/tenshoe --rom /nonexistent.z64 --frames 1 > run-$A.log 2>&1; rc=$?
+            set -e
+            echo "== $A (exit $rc)"; cat run-$A.log
+            test $rc -ne 0
+            grep -q "cannot read the ROM" run-$A.log
+          done
+
+      - name: GL probe, each slice (a 4.1 core context + 4x MSAA, if the runner has a display)
+        continue-on-error: true
+        run: |
+          sw_vers; sysctl -n machdep.cpu.brand_string
+          for A in arm64 x86_64; do echo "== $A"; arch -$A ./build-host/gl-probe; done
 
       - name: Package 1080.app
         run: |
           bash port/wasm/macos/make-app.sh build-host/tenshoe dist "0.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
           ls -la dist
+          lipo -info dist/1080.app/Contents/MacOS/1080
+          codesign --verify --verbose=2 dist/1080.app
+          cp build-host/gl-probe dist/
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: 1080-pc-macos-arm64
+          name: 1080-pc-macos-universal
           path: dist/1080-pc-macos.zip
+
+      - name: Upload the GL probe (for the Intel job)
+        uses: actions/upload-artifact@v4
+        with:
+          name: gl-probe
+          path: dist/gl-probe
+          retention-days: 3
+
+  # the x86_64 slice on a real Intel Mac (GitHub's macos-15-intel image): the app from the artifact, as a player
+  # gets it
+  intel-check:
+    needs: macos-port
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: 1080-pc-macos-universal
+      - uses: actions/download-artifact@v4
+        with:
+          name: gl-probe
+
+      - name: The app on Intel (no ROM in CI)
+        run: |
+          uname -m; sw_vers; sysctl -n machdep.cpu.brand_string
+          test "$(uname -m)" = x86_64
+          ditto -x -k 1080-pc-macos.zip app
+          ls app; lipo -info app/1080.app/Contents/MacOS/1080
+          codesign --verify --verbose=2 app/1080.app
+          set +e
+          app/1080.app/Contents/MacOS/1080 --rom /nonexistent.z64 --frames 1 > run.log 2>&1; rc=$?
+          set -e
+          echo "exit $rc"; cat run.log
+          test $rc -ne 0
+          grep -q "cannot read the ROM" run.log
+
+      - name: GL probe on Intel (a 4.1 core context + 4x MSAA, if the runner has a display)
+        continue-on-error: true
+        run: |
+          system_profiler SPDisplaysDataType || true
+          chmod +x gl-probe && ./gl-probe
