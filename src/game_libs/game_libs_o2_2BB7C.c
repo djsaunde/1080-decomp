@@ -287,7 +287,11 @@ void AudioSeq_SequenceChannelProcessScript(gl_2BB7C_Channel *channel) {
 
                 case 0xDA:
                     cmdArgU16 = (u16)cmdArgs[0];
+#ifdef PORT /* the sequence's envelope is big-endian: a host-order copy (port/audio, plan 15.14) */
+                    channel->adsr.envelope = port_audio_seq_envelope(&seqPlayer->seqData[cmdArgU16]);
+#else
                     channel->adsr.envelope = (void *)&seqPlayer->seqData[cmdArgU16];
+#endif
                     break;
 
                 case 0xD9:

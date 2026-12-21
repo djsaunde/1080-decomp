@@ -12,6 +12,11 @@
  *   --cmp         run every task again on port/audio/tools/rsp_lle.c and compare all of RDRAM with cxd4's
  *   --poke N:A=V  before audio task N (counted from 0), write byte V at RDRAM address A (K0 or physical; up to 256)
  *                 e.g. a channel's seqScriptIO, to post a sound-effect event by hand (plan 15.13)
+ *   --pokew N:A=V   the same for a 32-bit word (big-endian value, A word-aligned)
+ *   --interp        the pure interpreter (lazyusf2's trimming mode; slower; pokes into code then take effect)
+ *   --reads FILE    with --interp: at the end, the RDRAM read map, 1 byte per word (1 = read before written)
+ *   --watchdog S    stop after S seconds of wall time and print the CPU's PC (a hung emulated game)
+ *   --hang-ram F    with --watchdog: the RDRAM at that moment (as --ram)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +24,9 @@
 #include <strings.h>
 #include <stdint.h>
 #include "usf/usf.h"
+#include "usf/barray.h"
+#include <signal.h>
+#include <unistd.h>
 #include <psflib.h>
 #include "rsp_lle.h"
 
@@ -26,6 +34,9 @@ extern void (*g_alist_pre)(void *rdram, size_t size, void *spmem);
 extern void (*g_alist_post)(void *rdram, size_t size, void *spmem);
 
 static unsigned char *state;
+extern uint32_t usfrender_pc(void *state); /* usfrender_pc.c (lazyusf2 internals) */
+extern const void *usfrender_rdram(void *state);
+static const char *hang_ram;
 static void *f_open(void *c, const char *p) { (void)c; return fopen(p, "rb"); }
 static size_t f_read(void *p, size_t s, size_t n, void *f) { return fread(p, s, n, (FILE *)f); }
 static int f_seek(void *f, int64_t o, int w) { return fseek((FILE *)f, (long)o, w); }
@@ -52,14 +63,27 @@ static unsigned long ram_task, tasks;
 static int do_cmp;
 static uint8_t *copy, imem[0x1000], dmem[0x1000];
 static unsigned long difftasks, diffs, maxd;
-static struct { unsigned long task; uint32_t addr; uint8_t val; } pokes[256];
-static int npokes;
+static struct { unsigned long task; uint32_t addr; uint32_t val; int word; } pokes[512];
+static int npokes, interp, watchdog;
+static const char *reads;
+static void on_alarm(int sig) {
+    (void)sig;
+    fprintf(stderr, "usfrender: watchdog: %lu audio tasks, PC %08x\n", tasks, usfrender_pc(state));
+    if (hang_ram != NULL) { /* host-order words, as --ram */
+        FILE *hf = fopen(hang_ram, "wb");
+        if (hf != NULL) { fwrite(usfrender_rdram(state), 1, 0x400000, hf); fclose(hf); }
+    }
+    _exit(4);
+}
 
 static void pre(void *rdram, size_t size, void *spmem) {
     const uint32_t *sp = (const uint32_t *)spmem, *d32 = (const uint32_t *)rdram;
     int k;
     for (k = 0; k < npokes; k++) /* byte a at a ^ 3 */
-        if (pokes[k].task == tasks && pokes[k].addr < size) ((uint8_t *)rdram)[pokes[k].addr ^ 3] = pokes[k].val;
+        if (pokes[k].task == tasks && pokes[k].addr < size) {
+            if (pokes[k].word) ((uint32_t *)rdram)[pokes[k].addr / 4] = pokes[k].val; /* host-order words */
+            else ((uint8_t *)rdram)[pokes[k].addr ^ 3] = (uint8_t)pokes[k].val;
+        }
     if (alist_f != NULL) { /* OSTask at DMEM 0xFC0: data_ptr 0xFF0, data_size 0xFF4 */
         uint32_t ptr = sp[0xFF0 / 4] & 0xFFFFFF, n = sp[0xFF4 / 4] / 4;
         if (ptr + n * 4 <= size) {
@@ -120,13 +144,18 @@ int main(int argc, char **argv) {
             *at = 0;
             ram_task = strtoul(at + 1, NULL, 0);
             if ((ram_f = fopen(argv[i], "wb")) == NULL) { perror(argv[i]); return 1; }
-        } else if (!strcmp(argv[i], "--poke") && i + 1 < argc && npokes < 256) {
+        } else if (!strcmp(argv[i], "--interp")) interp = 1;
+        else if (!strcmp(argv[i], "--reads") && i + 1 < argc) reads = argv[++i];
+        else if (!strcmp(argv[i], "--watchdog") && i + 1 < argc) watchdog = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--hang-ram") && i + 1 < argc) hang_ram = argv[++i];
+        else if ((!strcmp(argv[i], "--poke") || !strcmp(argv[i], "--pokew")) && i + 1 < argc && npokes < 512) {
             char *e;
+            pokes[npokes].word = argv[i][6] == 'w';
             pokes[npokes].task = strtoul(argv[++i], &e, 0);
             if (*e != ':') { fprintf(stderr, "--poke TASK:ADDR=VAL\n"); return 2; }
             pokes[npokes].addr = (uint32_t)strtoul(e + 1, &e, 0) & 0x1FFFFFFF;
             if (*e != '=') { fprintf(stderr, "--poke TASK:ADDR=VAL\n"); return 2; }
-            pokes[npokes++].val = (uint8_t)strtoul(e + 1, NULL, 0);
+            pokes[npokes++].val = (uint32_t)strtoul(e + 1, NULL, 0);
         } else if (in == NULL) in = argv[i];
         else if (out == NULL) out = argv[i];
         else { fprintf(stderr, "usage: usfrender [-t S] [--hle] [--alist F] [--ram F@N] [--cmp] [--poke N:A=V] IN OUT.wav\n"); return 2; }
@@ -138,6 +167,8 @@ int main(int argc, char **argv) {
     usf_set_compare(state, cmp_);
     usf_set_fifo_full(state, fifo_);
     usf_set_hle_audio(state, hle);
+    if (interp) usf_set_trimming_mode(state, 1);
+    if (watchdog > 0) { signal(SIGALRM, on_alarm); alarm(watchdog); }
     if (alist_f != NULL || ram_f != NULL || do_cmp || npokes) {
         if (hle) { fprintf(stderr, "usfrender: --alist / --ram / --cmp / --poke need the RSP (no --hle)\n"); return 2; }
         g_alist_pre = pre;
@@ -166,6 +197,14 @@ int main(int argc, char **argv) {
     if (do_cmp)
         fprintf(stderr, "usfrender: rsp_lle vs cxd4: %lu / %lu tasks differ, %lu s16 differ (max %lu); lle insns %lu bad %lu unmapped %lu\n",
                 difftasks, tasks, diffs, maxd, rsp_lle_stats.insns, rsp_lle_stats.bad_insn, rsp_lle_stats.dma_unmapped);
+    if (reads != NULL) {
+        void *ba = usf_get_ram_coverage_barray(state);
+        FILE *rf = fopen(reads, "wb");
+        size_t w;
+        if (ba == NULL || rf == NULL) { fprintf(stderr, "usfrender: --reads needs --interp\n"); return 2; }
+        for (w = 0; w < 0x400000 / 4; w++) /* the 1080 rip: 4 MiB */ fputc(bit_array_test(ba, w) ? 1 : 0, rf);
+        fclose(rf);
+    }
     usf_shutdown(state);
     return do_cmp && difftasks ? 3 : 0;
 }

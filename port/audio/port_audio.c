@@ -312,6 +312,60 @@ void port_audio_swap_font(void *font, int numInstruments, int numDrums, int numS
     audio_swap_font((uint8_t *)font, numInstruments, numDrums, numSfx);
 }
 
+/* A sequence's own envelope: channel command 0xDA and layer command 0xCB point adsr.envelope into the
+ * sequence data (seqData + offset), which stays big-endian on the host, while Audio_AdsrUpdate reads its
+ * {s16 delay, s16 arg} points as host s16.  The sequence bytes cannot be swapped in place (several
+ * channels / layers can name the same envelope, and the data is the script's), so the command gets a
+ * host-order copy: points up to the first delay <= 0 (DISABLE / HANG / GOTO / RESTART), as the fonts'
+ * envelopes are swapped.  Copies are cached by address and bytes (a sequence reloaded at the same
+ * address with other bytes gets a new copy) and never freed: a running note may still hold one.  Before
+ * this, every sequence-defined envelope (seq 0's effects) ran from byte-swapped points (plan 15.14). */
+#define SEQ_ENV_POINTS 32
+#define SEQ_ENV_MAX 512
+static struct {
+    const uint8_t *src;
+    uint32_t n;                                 /* points, terminator included */
+    uint8_t be[SEQ_ENV_POINTS * 4];
+    int16_t host[SEQ_ENV_POINTS * 2];
+} sSeqEnv[SEQ_ENV_MAX];
+static uint32_t sSeqEnvCount;
+
+void *port_audio_seq_envelope(const void *seqEnvelope) {
+    const uint8_t *src = (const uint8_t *)seqEnvelope;
+    uint32_t n, k;
+    if (src == NULL) {
+        return NULL;
+    }
+    for (n = 0; n < SEQ_ENV_POINTS; n++) { /* points up to the terminator */
+        int16_t delay = (int16_t)((src[4 * n] << 8) | src[4 * n + 1]);
+        if (delay <= 0) {
+            n++;
+            break;
+        }
+    }
+    for (k = 0; k < sSeqEnvCount; k++) {
+        if (sSeqEnv[k].src == src && sSeqEnv[k].n == n && memcmp(sSeqEnv[k].be, src, 4 * n) == 0) {
+            return sSeqEnv[k].host;
+        }
+    }
+    if (sSeqEnvCount == SEQ_ENV_MAX) { /* never seen: a sequence has a handful */
+        static int warned;
+        if (!warned) {
+            warned = 1;
+            host_log("audio: more than %d sequence envelopes; reusing the oldest copy", SEQ_ENV_MAX);
+        }
+        sSeqEnvCount = 0;
+    }
+    k = sSeqEnvCount++;
+    sSeqEnv[k].src = src;
+    sSeqEnv[k].n = n;
+    memcpy(sSeqEnv[k].be, src, 4 * n);
+    for (n = 0; n < sSeqEnv[k].n * 2; n++) {
+        sSeqEnv[k].host[n] = (int16_t)((src[2 * n] << 8) | src[2 * n + 1]);
+    }
+    return sSeqEnv[k].host;
+}
+
 /* ---- --audio-out: the game's AI output to a WAV (tenshoe, plan 15.9) ---- */
 
 /* Every AI buffer the driver queues (osAiSetNextBuffer -> host_audio_queue -> the headless sink)

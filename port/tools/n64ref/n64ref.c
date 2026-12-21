@@ -24,6 +24,8 @@
  *                         Bss + 0x3C740, + 0x14; bootup's Bss is at 0x8001FFA0 on a 4 MiB console;
  *                         0 = none, steps read 0; --scan finds it again)
  *   --dump-ram LIST       write ram_vNNNNNN.bin (big-endian RDRAM) at these VIs
+ *   --save-state LIST     write a Project64 save state state_vNNNNNN.pj (uncompressed) at these VIs: the
+ *                         sound-effect reference (port/audio/tools/usf/n64state2usf.py makes a USF of it, plan 15.14)
  *   --scan                print RDRAM words that count like frameCount (VIs 600 / 700 / 800)
  *   --log-steps           print "S step vi origin" whenever the step changes (steps.txt in DIR; origin =
  *                         VI_ORIGIN, the framebuffer scanned out)
@@ -92,8 +94,8 @@ static void *must_sym(void *h, const char *n) {
 typedef struct {
     uint32_t a, b;
 } Range;
-static Range gVis[256], gSteps[256], gDumps[64];
-static int gNVis, gNSteps, gNDumps;
+static Range gVis[256], gSteps[256], gDumps[64], gStates[64];
+static int gNVis, gNSteps, gNDumps, gNStates;
 static unsigned gEveryVi, gMaxVi, gStepLag = 2;
 static uint32_t gStepAddr = 0x8005C6F4;
 static int gInputShift = -1;
@@ -487,6 +489,11 @@ static void vi_hook(void) {
         }
         if (f) fclose(f);
     }
+    if (in_ranges(gStates, gNStates, gVi)) { /* type 3: Project64, uncompressed (saved at the core's next safe point) */
+        char path[4096];
+        snprintf(path, sizeof path, "%s/state_v%06u.pj", gOut, gVi);
+        if (pCoreDoCommand(M64CMD_STATE_SAVE, 3, path) != M64ERR_SUCCESS) fprintf(stderr, "n64ref: state save failed\n");
+    }
     if (in_ranges(gVis, gNVis, gVi) || (gEveryVi && gVi % gEveryVi == 0)) {
         snprintf(name, sizeof name, "v%06u.png", gVi);
         save_frame(name);
@@ -555,6 +562,7 @@ int main(int argc, char **argv) {
         else if (OPT("--input")) input = v;
         else if (OPT("--vis")) gNVis = parse_ranges(v, gVis, 256);
         else if (OPT("--dump-ram")) gNDumps = parse_ranges(v, gDumps, 64);
+        else if (OPT("--save-state")) gNStates = parse_ranges(v, gStates, 64);
         else if (OPT("--steps")) gNSteps = parse_ranges(v, gSteps, 256);
         else if (OPT("--every-vi")) gEveryVi = strtoul(v, NULL, 0);
         else if (OPT("--max-vi")) gMaxVi = strtoul(v, NULL, 0);
@@ -595,6 +603,7 @@ int main(int argc, char **argv) {
     if (!gMaxVi) {
         gMaxVi = 3000;
         if (gNVis || gNDumps) gMaxVi = (ranges_max(gVis, gNVis) > ranges_max(gDumps, gNDumps) ? ranges_max(gVis, gNVis) : ranges_max(gDumps, gNDumps)) + 2;
+        if (gNStates && ranges_max(gStates, gNStates) + 4 > gMaxVi) gMaxVi = ranges_max(gStates, gNStates) + 4;
         if (gScan) gMaxVi = 801;
         if (gNSteps) gMaxVi = 400000; /* stops after the last step's frame, below */
     }

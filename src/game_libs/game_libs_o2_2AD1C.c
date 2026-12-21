@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PORT
+extern void *port_audio_seq_envelope(const void *seqEnvelope); /* port/audio (plan 15.14) */
+#endif
 
 /* IDO 7.1 -O2 donor for AudioSeq_SeqLayerProcessScriptStep2 (0x380 / 224 words) = OoT's
  * AudioSeq_SeqLayerProcessScriptStep2 (seqplayer.c) verbatim. Spliced into
@@ -163,7 +166,11 @@ s32 AudioSeq_SeqLayerProcessScriptStep2(gl_2AD1C_Layer *layer) {
 
             case 0xCB:
                 cmdArg16 = AudioSeq_ScriptReadS16(state);
+#ifdef PORT /* the sequence's envelope is big-endian: a host-order copy (port/audio, plan 15.14) */
+                layer->adsr.envelope = port_audio_seq_envelope(seqPlayer->seqData + cmdArg16);
+#else
                 layer->adsr.envelope = (void *)(seqPlayer->seqData + cmdArg16);
+#endif
             case 0xCF:
                 layer->adsr.decayIndex = AudioSeq_ScriptReadU8(state);
                 break;

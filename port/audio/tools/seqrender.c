@@ -53,7 +53,8 @@
  * Usage: seqrender --rom baserom.z64 (--seq N | --event ... | --post ... | --sfx K | --course N)
  *                  [--seconds T] [--out f.wav] [--no-sfx-player] [--tatums N] [--quiet] [--summary]
  * Debug: SEQRENDER_GAPTEST=1 (a LOADBUFF from the unmapped page after the image: badAddr, not a fault),
- *        SEQRENDER_TRACE0=1 (player 0's channels per step, first 3 s), SEQRENDER_SFXTAB=font (that font's
+ *        SEQRENDER_NOTEDUMP=file@K (gAudioCtx's notes, host order, after audio update K counted from the start:
+ *        the K-th LLE_ALIST_DUMP task), SEQRENDER_TRACE0=1 (player 0's channels per step, first 3 s), SEQRENDER_SFXTAB=font (that font's
  *        drums, at the end), SEQRENDER_DEBUG=1 (command ring), SEQRENDER_TRACE=1 (player 1 per step, channels / layers /
  *        notes once a second), SEQRENDER_DUMP=file (player 1's first 0x2000 sequence bytes).
  */
@@ -221,6 +222,29 @@ static void check_notes(const void *cmds, unsigned int bytes) { /* SEQRENDER_NOT
     }
 }
 
+static u32 sRetraces; /* every audio update since the start (the k-th SEQRENDER_LLE / LLE_ALIST_DUMP task) */
+static void notes_dump(void) { /* SEQRENDER_NOTEDUMP=file@K: gAudioCtx's notes (host order) after update K */
+    static const char *spec;
+    static long at = -1;
+    const char *e;
+    if (spec == NULL) {
+        spec = getenv("SEQRENDER_NOTEDUMP") ? getenv("SEQRENDER_NOTEDUMP") : "";
+        e = strrchr(spec, '@');
+        at = e != NULL ? strtol(e + 1, NULL, 0) : -1;
+    }
+    if (at >= 0 && sRetraces == (u32)at) {
+        char path[512];
+        u8 *notes = *(u8 **)(port_bootup_bss + 0x345C0 + 0x2CFC);
+        int n = *(int *)(port_bootup_bss + 0x345C0 + 0x2070);
+        FILE *f;
+        snprintf(path, sizeof path, "%.*s", (int)(strrchr(spec, '@') - spec), spec);
+        if ((f = fopen(path, "wb")) != NULL && notes != NULL) {
+            fwrite(notes, 0xD0, (size_t)n, f);
+            fclose(f);
+        }
+    }
+}
+
 static void audio_retrace(void) {
     sAiLevel -= 32006.0 / 60.0;
     if (sAiLevel < 0) {
@@ -230,6 +254,8 @@ static void audio_retrace(void) {
         sAiLevel = 0;
     }
     port_audio_frame();
+    notes_dump();
+    sRetraces++;
 }
 
 static void fpu_setup(void) { /* main.c's: FTZ / DAZ, round to nearest (plan 9.5) */

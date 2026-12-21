@@ -45,7 +45,10 @@ fi
 if [[ ! -f "$L/liblazyusf.a" ]]; then
   make -C "$L" -j"$JOBS" CC="cc ${ZINC[*]}" liblazyusf.a >"$DEST/lazyusf2-build.log" 2>&1 || { tail -20 "$DEST/lazyusf2-build.log"; exit 1; }
 fi
-cc -O2 -g -o "$DEST/bin/usfrender" -I"$L" -I"$P" -I"$HERE/.." "$HERE/usfrender.c" "$HERE/../rsp_lle.c" \
+# usfrender_pc.c reads lazyusf2's state struct: built with the library's own defines (its Makefile's OPTS)
+OPTS=(); [[ "$(uname -m)" == x86_64 ]] && OPTS=(-DDYNAREC)
+cc -O2 -g "${OPTS[@]}" -c -o "$DEST/bin/usfrender_pc.o" -I"$L" "$HERE/usfrender_pc.c"
+cc -O2 -g -o "$DEST/bin/usfrender" -I"$L" -I"$P" -I"$HERE/.." "$HERE/usfrender.c" "$DEST/bin/usfrender_pc.o" "$HERE/../rsp_lle.c" \
    "$L/liblazyusf.a" "$P/libpsflib.a" "${ZLIB[@]}" -lm
 
 if [[ ! -x "$DEST/venv/bin/python" ]] || ! "$DEST/venv/bin/python" -c 'import numpy, py7zr' 2>/dev/null; then

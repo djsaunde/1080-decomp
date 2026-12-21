@@ -42,6 +42,8 @@ unsigned char *port_audio_noise_base(void);
 /* AudioLoad_Init / AudioLoad_RelocateFont under PORT (audio_swap.c). */
 void port_audio_swap_static(void);
 void port_audio_swap_font(void *font, int numInstruments, int numDrums, int numSfx);
+/* channel 0xDA / layer 0xCB: a host-order copy of an envelope in the (big-endian) sequence data */
+void *port_audio_seq_envelope(const void *seqEnvelope);
 
 /* --audio-out (tenshoe): every AI buffer to a 16-bit stereo 32000 Hz WAV, with a DAC model for
  * osAiGetLength; the music mode changes are logged.  open returns -1 if the file cannot be made. */
