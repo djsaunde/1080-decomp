@@ -99,10 +99,10 @@ jobs:
           done
           mkdir -p build-host
           lipo -create -output build-host/tenshoe build-host-arm64/tenshoe build-host-x86_64/tenshoe
-          lipo -info build-host/tenshoe
+          echo "::notice title=lipo::$(lipo -info build-host/tenshoe)"
           file build-host/tenshoe
           for A in arm64 x86_64; do
-            echo "== $A: minimum macOS"; otool -arch $A -l build-host/tenshoe | grep -A4 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX' | grep -E 'minos|version|platform'
+            echo "::notice title=$A minos::$(otool -arch $A -l build-host/tenshoe | grep -A4 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX' | grep -E 'minos|version' | tr -s ' \n' ' ')"
           done
           otool -L build-host/tenshoe
           test "$(lipo -archs build-host/tenshoe)" = "x86_64 arm64" -o "$(lipo -archs build-host/tenshoe)" = "arm64 x86_64"
@@ -120,6 +120,7 @@ jobs:
             arch -$A ./build-host/tenshoe --rom /nonexistent.z64 --frames 1 > run-$A.log 2>&1; rc=$?
             set -e
             echo "== $A (exit $rc)"; cat run-$A.log
+            echo "::notice title=no-ROM run $A (arm64 runner, x86_64 = Rosetta)::exit $rc: $(tail -3 run-$A.log | tr '\n' ' ')"
             test $rc -ne 0
             grep -q "cannot read the ROM" run-$A.log
           done
@@ -128,7 +129,13 @@ jobs:
         continue-on-error: true
         run: |
           sw_vers; sysctl -n machdep.cpu.brand_string
-          for A in arm64 x86_64; do echo "== $A"; arch -$A ./build-host/gl-probe; done
+          set +e; fail=0
+          for A in arm64 x86_64; do
+            arch -$A ./build-host/gl-probe > gl-$A.log 2>&1; rc=$?; cat gl-$A.log
+            echo "::notice title=GL probe $A (arm64 runner)::exit $rc: $(grep -vE 'vendor' gl-$A.log | sed 's/gl-probe: //' | tr '\n' ';')"
+            [ $rc -eq 0 ] || fail=1
+          done
+          exit $fail
 
       - name: Package 1080.app
         run: |
@@ -175,6 +182,7 @@ jobs:
           app/1080.app/Contents/MacOS/1080 --rom /nonexistent.z64 --frames 1 > run.log 2>&1; rc=$?
           set -e
           echo "exit $rc"; cat run.log
+          echo "::notice title=no-ROM run on Intel::$(uname -m) $(sysctl -n machdep.cpu.brand_string), $(lipo -info app/1080.app/Contents/MacOS/1080 | sed 's/.*are: //'), exit $rc: $(tail -3 run.log | tr '\n' ' ')"
           test $rc -ne 0
           grep -q "cannot read the ROM" run.log
 
@@ -182,4 +190,6 @@ jobs:
         continue-on-error: true
         run: |
           system_profiler SPDisplaysDataType || true
-          chmod +x gl-probe && ./gl-probe
+          set +e; chmod +x gl-probe; ./gl-probe > gl.log 2>&1; rc=$?; cat gl.log
+          echo "::notice title=GL probe on Intel::exit $rc: $(sed 's/gl-probe: //' gl.log | tr '\n' ';')"
+          exit $rc
