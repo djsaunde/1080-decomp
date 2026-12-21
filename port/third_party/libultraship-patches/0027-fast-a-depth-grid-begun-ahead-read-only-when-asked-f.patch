@@ -2,7 +2,7 @@ From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: djsaunde <djsaunde@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 14:02:41 -0500
 Subject: [PATCH] fast: a depth grid begun ahead (read only when asked for);
- pre-warm draws before the first texture
+ warm-ups for a port's first frame
 
 Interpreter::ReadbackDepthGridAhead begins the depth grid of the frame drawn last (blit, grid draw, fence: GPU work
 only) and leaves it pending: FinishReadbacks does not read it, a ReadbackGridDepth does (FinishReadbacks(true)),
@@ -11,30 +11,39 @@ frame, so the first depth read of the next step waits for the copy only, not for
 it. GfxRenderingAPI::DepthGridDeferred: false where the backend would read the grid at once (the fallback), so
 nothing is begun ahead there.
 
+Warm-ups a port calls before its first frame (after a RunGuiOnly), each a first-use cost of the first frame on
+NVIDIA over D3D12 (~20 ms each, measured with glFinish around each step):
+- Interpreter::PrewarmPersistentColor: one persistent colour image stored from the frame and loaded back into it
+  (black over black), its framebuffer kept as the next new image's (mPersistentColorSpareFb);
+- GfxRenderingAPI::PrewarmUpload: one 16x16 upload through the upload path into a texture made and deleted for it
+  (the texture binding state restored).
+
 SetPerDrawUniforms: a pre-warm draw (PrewarmDrawNext) made before the first texture exists (a port pre-warming
 before its first frame) indexed the empty texture table; it now describes no texture (the draw has no fragment).
 ---
- include/fast/backends/gfx_opengl.h        |  1 +
- include/fast/backends/gfx_rendering_api.h |  4 ++++
- include/fast/interpreter.h                |  6 ++++++
- src/fast/backends/gfx_opengl.cpp          | 15 +++++++++++---
- src/fast/interpreter.cpp                  | 24 ++++++++++++++++++++---
- 5 files changed, 44 insertions(+), 6 deletions(-)
+ include/fast/backends/gfx_opengl.h        |  3 ++
+ include/fast/backends/gfx_rendering_api.h |  8 ++++
+ include/fast/interpreter.h                | 11 +++++
+ src/fast/backends/gfx_opengl.cpp          | 42 +++++++++++++++++--
+ src/fast/interpreter.cpp                  | 50 +++++++++++++++++++++--
+ 5 files changed, 107 insertions(+), 7 deletions(-)
 
 diff --git a/include/fast/backends/gfx_opengl.h b/include/fast/backends/gfx_opengl.h
-index 7179dd8..dd82211 100644
+index 7179dd8..d179086 100644
 --- a/include/fast/backends/gfx_opengl.h
 +++ b/include/fast/backends/gfx_opengl.h
-@@ -149,6 +149,7 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+@@ -149,6 +149,9 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
      // the grid is read back.
      void ReadFramebufferToCPUBegin(int fbId, uint32_t width, uint32_t height) override;
      void ReadFramebufferToCPUFinish(uint16_t* rgba16Buf) override;
 +    bool DepthGridDeferred() override;
++    void PrewarmUpload() override;
++    bool mUploadWarmed = false;
      void ReadDepthGridBegin(int fbId, const std::vector<float>& xs, const std::vector<float>& ys) override;
      void ReadDepthGridFinish(uint16_t* out) override;
      /** @} */
 diff --git a/include/fast/backends/gfx_rendering_api.h b/include/fast/backends/gfx_rendering_api.h
-index 93c70a7..850329f 100644
+index 93c70a7..b599a1a 100644
 --- a/include/fast/backends/gfx_rendering_api.h
 +++ b/include/fast/backends/gfx_rendering_api.h
 @@ -94,6 +94,10 @@ class GfxRenderingAPI {
@@ -48,11 +57,22 @@ index 93c70a7..850329f 100644
      // The depth of a grid of pixels, as GetPixelDepth reads each: out[j * xs.size() + i] is the pixel (xs[i], ys[j]).
      virtual void ReadDepthGridBegin(int fbId, const std::vector<float>& xs, const std::vector<float>& ys) {
          std::set<std::pair<float, float>> coords;
+@@ -124,6 +128,10 @@ class GfxRenderingAPI {
+     // is needed. The targets grow by themselves to the most textures of a size allocated in one frame; a port can
+     // save them (TexPoolTargets) and set them in the next session (TexPoolSetTarget). mTexStats: counters for a perf
+     // log (uploads, their texels and time, textures allocated in a frame / ahead, pre-warm draws).
++    // one texture upload through the upload path, to a texture made and deleted for it: a port's warm-up before its
++    // first frame (the first upload's GPU copy pipeline, ~20 ms on NVIDIA over D3D12). The texture state is restored
++    virtual void PrewarmUpload() {
++    }
+     virtual bool TexturePoolFill() {
+         return false;
+     }
 diff --git a/include/fast/interpreter.h b/include/fast/interpreter.h
-index 6c3634e..f4b725e 100644
+index 6c3634e..b0142b7 100644
 --- a/include/fast/interpreter.h
 +++ b/include/fast/interpreter.h
-@@ -456,10 +456,15 @@ class Interpreter {
+@@ -456,10 +456,19 @@ class Interpreter {
      std::string mGfxCacheSaved;
      bool mReadbackAsync = false;
      void FinishReadbacks();
@@ -65,10 +85,22 @@ index 6c3634e..f4b725e 100644
 +    // and it is read back only if a ReadbackGridDepth asks for it (FinishReadbacks leaves it; a later grid replaces it)
 +    // false (nothing begun) where the backend would read it at once (GfxRenderingAPI::DepthGridDeferred)
 +    bool ReadbackDepthGridAhead();
++    // a port's warm-up before its first frame, after a frame (RunGuiOnly): one persistent colour image stored from it
++    // and loaded back into it (black over black), kept as the next new image's framebuffer. The first real store and
++    // load then make no framebuffer and no copy pipeline (NVIDIA over D3D12: ~20 ms in the first frame)
++    void PrewarmPersistentColor();
      // a pixel of the last depth grid read (finishing it first); false if none was read
      bool ReadbackGridDepth(uint32_t x, uint32_t y, uint16_t* depth);
      void RegisterBlendedTexture(const char* name, uint8_t* mask, uint8_t* replacement);
-@@ -671,6 +676,7 @@ class Interpreter {
+@@ -544,6 +553,7 @@ class Interpreter {
+     const void* mPersistentColorCur = nullptr; // the frame's colour image while Run() draws into it
+     std::unordered_map<uintptr_t, PersistentColorImage> mPersistentColorImages;
+     int mPersistentColorResolveFb = -1; // MSAA: the frame resolved, the source of a store
++    int mPersistentColorSpareFb = -1;   // PrewarmPersistentColor's image: the next new image takes it
+     // Widescreen (gfx_set_widescreen): the game view is wider than the native 4:3 and the native picture is centred in
+     // it at the view's height (AdjXForAspectRatio). Partial viewports and scissors, the depth read-back coordinates
+     // and the persistent colour images follow that mapping instead of stretching the native width over the view.
+@@ -671,6 +681,7 @@ class Interpreter {
      uint32_t mPendingColorW = 0, mPendingColorH = 0;
      std::set<std::pair<uint32_t, uint32_t>> mPendingDepthReads;
      bool mPendingDepthGrid = false, mDepthGridWanted = false, mDepthGridValid = false;
@@ -77,7 +109,7 @@ index 6c3634e..f4b725e 100644
      std::vector<uint16_t> mDepthGrid;
      void ServiceReadbacksAsync();
 diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
-index 523f514..b390b42 100644
+index 523f514..5bf3c6f 100644
 --- a/src/fast/backends/gfx_opengl.cpp
 +++ b/src/fast/backends/gfx_opengl.cpp
 @@ -83,13 +83,18 @@ void GfxRenderingAPIOGL::SetPerDrawUniforms() {
@@ -102,10 +134,37 @@ index 523f514..b390b42 100644
          glUniform1iv(mCurrentShaderProgram->texture_height_location, 2, height);
      }
  }
-@@ -1778,6 +1783,10 @@ bool GfxRenderingAPIOGL::DepthGridInit() {
+@@ -1778,6 +1783,37 @@ bool GfxRenderingAPIOGL::DepthGridInit() {
      return true;
  }
  
++void GfxRenderingAPIOGL::PrewarmUpload() {
++    if (mUploadWarmed) {
++        return;
++    }
++    mUploadWarmed = true;
++    const int8_t active = mLastActiveTexture;
++    const GLuint bound = mLastBoundTextures[0], cur = mCurrentTextureIds[0];
++    const uint8_t tile = mCurrentTile;
++    GLint glActive = GL_TEXTURE0, glBound = 0;
++    glGetIntegerv(GL_ACTIVE_TEXTURE, &glActive);
++    glActiveTexture(GL_TEXTURE0);
++    glGetIntegerv(GL_TEXTURE_BINDING_2D, &glBound);
++    mLastActiveTexture = 0;
++    const GLuint id = NewTexture();
++    SelectTexture(0, id);
++    std::vector<uint8_t> black(16 * 16 * 4, 0);
++    UploadTexture(black.data(), 16, 16);
++    DeleteTexture(id);
++    // restore
++    glBindTexture(GL_TEXTURE_2D, (GLuint)glBound);
++    glActiveTexture((GLenum)glActive);
++    mLastBoundTextures[0] = bound;
++    mCurrentTextureIds[0] = cur;
++    mCurrentTile = tile;
++    mLastActiveTexture = active;
++}
++
 +bool GfxRenderingAPIOGL::DepthGridDeferred() {
 +    return DepthGridInit();
 +}
@@ -114,10 +173,50 @@ index 523f514..b390b42 100644
      DepthGrid& d = mDepthGrid;
      AsyncRead& r = mAsyncDepthRead;
 diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
-index 585a9ac..2bf19a3 100644
+index 585a9ac..fbda993 100644
 --- a/src/fast/interpreter.cpp
 +++ b/src/fast/interpreter.cpp
-@@ -6089,8 +6089,9 @@ void Interpreter::BeginDepthGrid(int srcFb) {
+@@ -3693,6 +3693,29 @@ void Interpreter::PersistentColorSelect(const void* address) {
+                            (int)it->second.height, x, glY, x + w, glY + h);
+ }
+ 
++void Interpreter::PrewarmPersistentColor() {
++    if (!mPersistentColor || mFbActive || mPersistentColorSpareFb >= 0) {
++        return;
++    }
++    const uintptr_t key = ~(uintptr_t)0; // no colour image of the game's
++    const void* const cur = mPersistentColorCur;
++    const bool store = mPersistentColorStore;
++    mPersistentColorCur = (const void*)key;
++    mPersistentColorStore = true;
++    PersistentColorStore();
++    mPersistentColorStore = store;
++    auto it = mPersistentColorImages.find(key);
++    if (it != mPersistentColorImages.end()) {
++        int x, y, w, h, glY;
++        PersistentColorRegion(&x, &y, &w, &h, &glY);
++        mRapi->CopyFramebuffer(mRendersToFb ? mGameFb : 0, it->second.fb, 0, 0, (int)it->second.width,
++                               (int)it->second.height, x, glY, x + w, glY + h);
++        mPersistentColorSpareFb = it->second.fb;
++        mPersistentColorImages.erase(it);
++    }
++    mPersistentColorCur = cur;
++}
++
+ void Interpreter::PersistentColorStore() {
+     if (!mPersistentColorStore) {
+         return;
+@@ -3701,7 +3724,8 @@ void Interpreter::PersistentColorStore() {
+     PersistentColorRegion(&x, &y, &w, &h, &glY);
+     PersistentColorImage& img = mPersistentColorImages[(uintptr_t)mPersistentColorCur];
+     if (img.fb < 0) {
+-        img.fb = mRapi->CreateFramebuffer();
++        img.fb = mPersistentColorSpareFb >= 0 ? mPersistentColorSpareFb : mRapi->CreateFramebuffer();
++        mPersistentColorSpareFb = -1;
+     }
+     // the rows run as in the frame's target (CopyFramebuffer flips between differently oriented targets)
+     mRapi->UpdateFramebufferParameters(img.fb, (uint32_t)w, (uint32_t)h, 1, mRendersToFb, true, false, false);
+@@ -6089,8 +6113,9 @@ void Interpreter::BeginDepthGrid(int srcFb) {
          AdjustPixelDepthCoordinates(x, y);
          ys[j] = y;
      }
@@ -128,7 +227,7 @@ index 585a9ac..2bf19a3 100644
      mDepthGridW = w;
      mDepthGridH = h;
  }
-@@ -6147,6 +6148,10 @@ void Interpreter::ServiceReadbacksAsync() {
+@@ -6147,6 +6172,10 @@ void Interpreter::ServiceReadbacksAsync() {
  }
  
  void Interpreter::FinishReadbacks() {
@@ -139,7 +238,7 @@ index 585a9ac..2bf19a3 100644
      if (!mPendingColorReads.empty()) {
          const auto rt0 = std::chrono::steady_clock::now();
          mReadbackBuffer.resize((size_t)mPendingColorW * mPendingColorH);
-@@ -6159,8 +6164,9 @@ void Interpreter::FinishReadbacks() {
+@@ -6159,8 +6188,9 @@ void Interpreter::FinishReadbacks() {
          }
          mPendingColorReads.clear();
      }
@@ -150,7 +249,7 @@ index 585a9ac..2bf19a3 100644
          mDepthGrid.assign((size_t)mDepthGridW * mDepthGridH, 0xFFFC);
          mRapi->ReadDepthGridFinish(mDepthGrid.data());
          mReadbackStats.depthReads++;
-@@ -6184,9 +6190,21 @@ void Interpreter::ReadbackDepthGridNow() {
+@@ -6184,9 +6214,21 @@ void Interpreter::ReadbackDepthGridNow() {
      FinishReadbacks();
  }
  

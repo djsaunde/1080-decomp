@@ -1632,6 +1632,8 @@ void port_fast3d_warm_start(uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh, 
     apply_view(*s, vx, vy, vw, vh);
     s->gfx->StartFrame();
     s->gfx->RunGuiOnly();
+    s->gfx->PrewarmPersistentColor(); /* the first frame's store of its colour image (LUS patch 0027) */
+    s->gfx->mRapi->PrewarmUpload();     /* the first texture upload's GPU copy (LUS patch 0027) */
     if (N.async) {
         s->gfx->ReadbackDepthGridNow(); /* gridFrame stays 0: no frame's answer */
     }
