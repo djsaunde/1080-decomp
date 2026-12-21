@@ -20,6 +20,7 @@ static int sNHeld;
 static PortGamepad sPads[PORT_MAX_GAMEPADS];
 static unsigned sMask[PORT_MAX_GAMEPADS]; /* port_input_mask_held: buttons hidden until released */
 static int sSuspended;
+static PortTouchPad sTouch; /* port_input_set_touch: controller 1 */
 
 void port_input_key(const char* name, int down) {
     int i;
@@ -65,6 +66,14 @@ void port_input_mask_held(void) {
 
 const PortGamepad* port_input_gamepad(int i) {
     return (i >= 0 && i < PORT_MAX_GAMEPADS) ? &sPads[i] : NULL;
+}
+
+void port_input_set_touch(const PortTouchPad* t) {
+    if (t == NULL) {
+        memset(&sTouch, 0, sizeof(sTouch));
+    } else {
+        sTouch = *t;
+    }
 }
 
 void port_input_suspend(int on) {
@@ -192,7 +201,12 @@ static int analog(const PortPlayerInput* p, int v) {
     return (int)((long)v * p->range * p->sensitivity / 100 / 32767);
 }
 
-static void player_pad(const PortPlayerInput* p, PortN64Pad* out) {
+/* a touch stick axis: no deadzone (the touch controls have their own) */
+static int analog_touch(const PortPlayerInput* p, int v) {
+    return (int)((long)v * p->range * p->sensitivity / 100 / 32767);
+}
+
+static void player_pad(const PortPlayerInput* p, int player, PortN64Pad* out) {
     const PortGamepad* pads[PORT_MAX_GAMEPADS];
     int npads = 0, a, sx, sy, up, dn, lf, rt, ks, i;
     unsigned short b = 0;
@@ -240,6 +254,13 @@ static void player_pad(const PortPlayerInput* p, PortN64Pad* out) {
             break;
         }
     }
+    if (player == 0) { /* the touch controls: controller 1 */
+        b |= sTouch.button;
+        if (sTouch.stick_active) {
+            sx = analog_touch(p, sTouch.axis_x);
+            sy = -analog_touch(p, sTouch.axis_y);
+        }
+    }
     out->button = b;
     sx = clampi(sx, -p->range, p->range);
     sy = clampi(sy, -p->range, p->range);
@@ -250,6 +271,6 @@ static void player_pad(const PortPlayerInput* p, PortN64Pad* out) {
 void port_input_pads(const PortSettings* s, PortN64Pad out[PORT_SETTINGS_PLAYERS]) {
     int i;
     for (i = 0; i < PORT_SETTINGS_PLAYERS; i++) {
-        player_pad(&s->player[i], &out[i]);
+        player_pad(&s->player[i], i, &out[i]);
     }
 }

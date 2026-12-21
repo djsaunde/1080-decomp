@@ -11,7 +11,12 @@
 # 13 interpolates shade * w and w, no noperspective), so the GLES frames should match desktop GL's (plan 31 / 32).
 # Then a run with the gamepad menu chord
 # (input.pad_menu: virtual gamepad Back + Start at step 500, D-pad down, A, B) to check that the menu opens and the
-# game sees no START. Prints: state.log equality, the depth read-back answers, PNG differences.
+# game sees no START. Then the touch controls (plan 39, [touch] controls = 1; PORT_NATIVE_TOUCH_INJECT): A, the stick
+# right / up, B + Z + the stick half left with three fingers, a finger sliding from C-up to C-down, R + L + C-left;
+# the same through a virtual gamepad; controller 1's input (--record) must be identical. A second touch run opens the
+# menu with the gear, changes Touch opacity / size by taps (saved to the settings file), closes it, uses a virtual
+# gamepad (the controls hide) and touches again (they show). PNGs of the controls at 20:9 (1200x540), 4:3 and
+# widescreen. Prints: state.log equality, the depth read-back answers, PNG differences, the touch checks.
 # -m N (MSAA on ES, plan 39): also runs MSAA 1 and MSAA N of the GLES host in six configurations (with / without the
 # extensions, asynchronous / synchronous read-backs (PORT_READBACK_SYNC=1: GetPixelDepth's single pixels), an internal
 # resolution other than the window's (a scaled copy of the resolved frame), widescreen at a phone's 20:9) and compares
@@ -57,7 +62,7 @@ run() { # name exe env...
     # PORT_ORIGINAL=1: the comparisons are of the N64's picture (the defaults turn the extras on; ORIG=0 runs those)
     (cd "$d" && env PORT_ORIGINAL="${ORIG:-1}" "$@" LIBGL_ALWAYS_SOFTWARE=1 PORT_NATIVE=1 PORT_NATIVE_MUTE=1 PORT_NATIVE_PNG="$d/png" \
         PORT_NATIVE_PNG_STEPS="${PNGSTEPS:-$STEPS}" timeout 600 "$exe" --rom "$ROM" --sram "$d/1080.sram" \
-        --frames "$FRAMES" --trace "$d/state.log" > "$d/out.log" 2>&1) || { echo "run $1 failed:"; tail -5 "$d/out.log"; }
+        --frames "$FRAMES" --trace "$d/state.log" --record "$d/in.log" > "$d/out.log" 2>&1) || { echo "run $1 failed:"; tail -5 "$d/out.log"; }
 }
 G=(SDL_VIDEO_DRIVER=offscreen SDL_AUDIODRIVER=dummy)
 if [[ -n "$MSAA" ]]; then
@@ -126,6 +131,32 @@ run desktop "$OUT/host-desktop/tenshoe" PORT_NATIVE_HIDDEN=1
 printf '[input]\npad_menu = 1\n' > "$OUT/menu.ini"
 PNGSTEPS=499,505,530,565 FRAMES=600 run menu "$OUT/host-gles/tenshoe" "${G[@]}" PORT_SETTINGS="$OUT/menu.ini" \
     PORT_NATIVE_PAD_INJECT="400:0:lt:-32767,400:0:rt:-32767,500:0:back:1,500:0:start:1,502:0:back:0,502:0:start:0,520:0:dpad_down:1,522:0:dpad_down:0,560:0:b:1,562:0:b:0"
+# the touch controls: the same input by touch (@control[:dx:dy] in the control's radii) and by a virtual gamepad
+printf '[touch]\ncontrols = 1\n' > "$OUT/touch.ini"
+TI="300:1:d:@a,310:1:u:@a,320:2:d:@stick,322:2:m:@stick:1:0,330:2:m:@stick:0:-1,340:2:u:@stick:0:-1"
+TI+=",350:3:d:@b,350:4:d:@z,350:5:d:@stick:-0.5:0,360:3:u:@b,360:4:u:@z,360:5:u:@stick:-0.5:0"
+TI+=",370:6:d:@cu,375:6:m:@cd,380:6:u:@cd,390:7:d:@r,390:8:d:@l,390:9:d:@cl,395:7:u:@r,395:8:u:@l,395:9:u:@cl"
+TP="290:0:lt:-32767,290:0:rt:-32767,300:0:a:1,310:0:a:0,322:0:lx:32767,330:0:lx:0,330:0:ly:-32767,340:0:ly:0"
+TP+=",350:0:b:1,350:0:lb:1,350:0:lx:-16384,360:0:b:0,360:0:lb:0,360:0:lx:0,370:0:y:1,375:0:y:0,375:0:ry:32767"
+TP+=",380:0:ry:0,390:0:rb:1,390:0:back:1,390:0:rx:-32767,395:0:rb:0,395:0:back:0,395:0:rx:0"
+PNGSTEPS=325,355,392 FRAMES=400 run touch "$OUT/host-gles/tenshoe" "${G[@]}" PORT_SETTINGS="$OUT/touch.ini" \
+    PORT_NATIVE_TOUCH_INJECT="$TI"
+PNGSTEPS=325 FRAMES=400 run touch-pad "$OUT/host-gles/tenshoe" "${G[@]}" PORT_SETTINGS="$OUT/touch.ini" \
+    PORT_NATIVE_PAD_INJECT="$TP"
+# the menu by touch (960x720: the menu fills the window; 1/480 of the width = one menu pixel): the gear, the Window
+# tab, Touch opacity's right half twice, Touch size's left half, [X] close; a virtual gamepad's A at 460 (the
+# controls hide), a touch at 480 (they show)
+printf '[touch]\ncontrols = 1\n' > "$OUT/touch-menu.ini"
+TM="400:1:d:@gear,402:1:u:@gear,410:2:d:0.258:0.0667,411:2:u:0.258:0.0667,420:3:d:0.875:0.378,421:3:u:0.875:0.378"
+TM+=",425:3:d:0.875:0.378,426:3:u:0.875:0.378,430:4:d:0.542:0.422,431:4:u:0.542:0.422,440:5:d:0.917:0.022"
+TM+=",441:5:u:0.917:0.022,480:6:d:0.5:0.3,482:6:u:0.5:0.3"
+PNGSTEPS=399,405,435,445,470,485 FRAMES=490 run touch-menu "$OUT/host-gles/tenshoe" "${G[@]}" \
+    PORT_SETTINGS="$OUT/touch-menu.ini" PORT_NATIVE_TOUCH_INJECT="$TM" PORT_NATIVE_PAD_INJECT="460:0:a:1,462:0:a:0"
+# pictures at a phone's 20:9: 4:3 (letterboxed) and widescreen, the stick pushed and A held
+for v in 43:0 wide:1; do
+    PNGSTEPS=1000 FRAMES=1001 run "touch-phone-${v%%:*}" "$OUT/host-gles/tenshoe" "${G[@]}" PORT_SETTINGS="$OUT/touch.ini" \
+        PORT_NATIVE_SIZE=1200x540 PORT_WIDESCREEN="${v#*:}" PORT_NATIVE_TOUCH_INJECT="990:1:d:@stick:0.6:-0.4,995:2:d:@a"
+done
 true
 
 python3 -I - "$OUT" "$STEPS" <<'PY'
@@ -165,4 +196,27 @@ log = open(f'{out}/run-menu/out.log').read()
 st = [l for l in open(f'{out}/run-menu/state.log') if l.startswith('F ')]
 print('menu run: ' + ('ok' if 'PORT_NATIVE_PAD_INJECT: unknown' not in log else 'bad inject') +
       f', {len(st)} frames; PNGs before / open / moved / closed in {out}/run-menu/png')
+def pads(d, a, b):  # controller 1's input per frame, the frames where it changes
+    seq, last = [], None
+    for l in open(f'{out}/run-{d}/in.log'):
+        f = l.split()
+        if f[0] == 'I' and f[2] == '0' and a <= int(f[1]) <= b and f[4:7] != last:
+            seq.append((int(f[1]), *f[4:7])); last = f[4:7]
+    return seq
+t, p = pads('touch', 290, 400), pads('touch-pad', 290, 400)
+print(f'touch run: controller 1 {"identical to" if t == p else "DIFFERS from"} the gamepad run ({len(t)} changes: ' +
+      ' '.join(f'{x[0]}:{x[1]}/{x[2]}/{x[3]}' for x in t) + ')')
+if t != p: print('  gamepad: ' + ' '.join(f'{x[0]}:{x[1]}/{x[2]}/{x[3]}' for x in p))
+ini = open(f'{out}/touch-menu.ini').read()
+m = pads('touch-menu', 400, 455)
+probe = []
+for s in (445, 470, 485):  # the A button's ring: blue while shown
+    w, h, bpp, px = png(f'{out}/run-touch-menu/png/native_s{s:06d}.png')
+    u = min(h, w / 2) / 100 * 0.9; x, y = int(w - 15 * u + 9 * u * 0.96), int(h - 20 * u)
+    r, g, b = px[(y * w + x) * bpp:(y * w + x) * bpp + 3]
+    probe.append('shown' if b > r + 60 else 'hidden')
+print(f'touch menu run: ini opacity {"70" if "opacity = 70" in ini else "WRONG"}, size {"90" if "size = 90" in ini else "WRONG"}; '
+      f'game input while the menu was open: {"none" if all(x[1:] == ("00000000", "0", "0") for x in m) else m}; '
+      f'controls at 445 / 470 (gamepad used) / 485 (touched): {" / ".join(probe)}')
+print(f'touch PNGs: {out}/run-touch/png, run-touch-menu/png, run-touch-phone-43/png, run-touch-phone-wide/png')
 PY

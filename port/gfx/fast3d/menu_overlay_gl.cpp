@@ -13,6 +13,18 @@ namespace {
 GLuint sTex, sFbo;
 }
 
+void menu_overlay_rect(int w, int h, uint32_t winW, uint32_t winH, uint32_t* x, uint32_t* y, uint32_t* dw, uint32_t* dh) {
+    /* the largest integer scale that fits, else the largest fit (nearest) */
+    float k = std::min((float)winW / (float)w, (float)winH / (float)h);
+    if (k >= 1.0f) {
+        k = (float)(int)k;
+    }
+    *dw = (uint32_t)((float)w * k);
+    *dh = (uint32_t)((float)h * k);
+    *x = (uint32_t)(((int)winW - (int)*dw) / 2);
+    *y = (uint32_t)((int)winH - (int)*dh - ((int)winH - (int)*dh) / 2); /* from the top: the draw's centring rounds down from the bottom */
+}
+
 void menu_overlay_draw(const uint8_t* rgba, int w, int h, uint32_t winW, uint32_t winH) {
     GLint drawFb = 0, readFb = 0, tex = 0;
     GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
@@ -33,13 +45,10 @@ void menu_overlay_draw(const uint8_t* rgba, int w, int h, uint32_t winW, uint32_
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    /* the largest integer scale that fits, else the largest fit (nearest) */
-    float k = std::min((float)winW / (float)w, (float)winH / (float)h);
-    if (k >= 1.0f) {
-        k = (float)(int)k;
-    }
-    int dw = (int)((float)w * k), dh = (int)((float)h * k);
-    int dx = ((int)winW - dw) / 2, dy = ((int)winH - dh) / 2;
+    uint32_t ux, uy, uw, uh;
+    menu_overlay_rect(w, h, winW, winH, &ux, &uy, &uw, &uh);
+    const int dw = (int)uw, dh = (int)uh, dx = (int)ux;
+    const int dy = (int)winH - (int)uy - dh; /* GL's rows run bottom-up */
     glBindFramebuffer(GL_READ_FRAMEBUFFER, sFbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST);

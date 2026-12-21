@@ -57,6 +57,17 @@ void port_input_suspend(int on);
 /* the buttons held on every gamepad now read as released until each is let go (the settings menu, opened or
  * closed from a gamepad, plan 31: the press that did it reaches neither the game nor the menu) */
 void port_input_mask_held(void);
+/* the touch controls (port/gfx/fast3d/touch_controls.h, Android): what the on-screen buttons and stick press now, merged
+ * into controller 1 (OSContPad button bits OR'd in; the stick, -32767..32767 per axis, Y down positive as a gamepad's,
+ * overrides the keys' and gamepads' while active, scaled by player 1's range / sensitivity). NULL: none (the default;
+ * no other host calls it) */
+typedef struct PortTouchPad {
+    unsigned short button;
+    int stick_active;
+    int axis_x, axis_y;
+} PortTouchPad;
+void port_input_set_touch(const PortTouchPad* t);
+
 /* the four N64 controllers from the keys / gamepads held now and the settings' bindings */
 void port_input_pads(const PortSettings* s, PortN64Pad out[PORT_SETTINGS_PLAYERS]);
 

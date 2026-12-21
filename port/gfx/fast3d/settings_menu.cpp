@@ -158,6 +158,14 @@ void SettingsMenu::build(std::vector<Item>& v) {
             en("Fullscreen", "window.fullscreen", &s->fullscreen, { "Off", "On" }, false, "F11 also toggles it.");
             en("Gamepad menu", "input.pad_menu", &s->pad_menu, { "Off", "Back + Start" }, false,
                "Back + Start opens this menu; D-pad, A, B, LB / RB drive it.");
+#ifdef PORT_TOUCH
+            en("Touch controls", "touch.controls", &s->touch, { "Off", "When no gamepad is used", "Always" }, false,
+               "On-screen stick and buttons; the gear (top left) opens this menu.");
+            num("Touch opacity", "touch.opacity", &s->touch_opacity, 10, 100, 10, false, "The on-screen controls' opacity.")
+                ->fmt = [](int x) { return std::to_string(x) + " %"; };
+            num("Touch size", "touch.size", &s->touch_size, 50, 150, 10, false, "The on-screen controls' size.")
+                ->fmt = [](int x) { return std::to_string(x) + " %"; };
+#endif
             break;
         case 2:
             num("Volume", "audio.volume", &s->volume, 0, 100, 5, false, "100: the game's samples unchanged.")
@@ -484,6 +492,82 @@ bool SettingsMenu::key(const char* name, bool down) {
     return true;
 }
 
+void SettingsMenu::scroll(int dir) {
+    if (!mOpen || mCapture != 0) {
+        return;
+    }
+    std::vector<Item> items;
+    build(items);
+    const int n = (int)items.size();
+    mTop = std::clamp(mTop + dir, 0, std::max(0, n - kListRows));
+    mSel = std::clamp(mSel, mTop, std::min(n, mTop + kListRows) - 1);
+    mDirty = true;
+}
+
+void SettingsMenu::tap(int x, int y) {
+    if (!mOpen) {
+        return;
+    }
+    const int col = x / 8, row = y / 16;
+    mDirty = true;
+    if (mCapture != 0) {
+        return; /* "press a key / button": a tap outside the menu cancels it */
+    }
+    if (row == 0) {
+        if (col >= kCols - 14) {
+            toggle();
+        }
+        return;
+    }
+    if (row == 1) { /* the page tabs, as render() lays them out */
+        int c = 1;
+        for (int p = 0; p < kNPages; p++) {
+            const int w = (int)std::strlen(kPages[p]) + 2;
+            if (col >= c && col < c + w) {
+                setPage(p);
+                return;
+            }
+            c += w + 1;
+        }
+        return;
+    }
+    if (row < kListTop || row >= kListTop + kListRows) {
+        return;
+    }
+    std::vector<Item> items;
+    build(items);
+    const int i = mTop + row - kListTop;
+    if (i >= (int)items.size()) {
+        return;
+    }
+    Item& it = items[i];
+    const bool again = i == mSel;
+    mSel = i;
+    switch (it.kind) {
+        case Item::ENUM:
+        case Item::INT:
+        case Item::PADS:
+            if (col >= 29) { /* "< value >": its left half down, its right half up */
+                change(it, x < (29 * 8 + kW) / 2 ? -1 : 1);
+            }
+            break;
+        case Item::ACTION:
+            activate(it, false);
+            break;
+        case Item::BIND:
+            if (col >= 17) {
+                const int c = col < 39 ? 0 : 1;
+                if (again && c == mCol) {
+                    activate(it, false);
+                }
+                mCol = c;
+            }
+            break;
+        default:
+            break;
+    }
+}
+
 /* ---------------- drawing ---------------- */
 
 namespace {
@@ -535,7 +619,11 @@ void SettingsMenu::render() {
     cv.fill(0, 0, kW, kH, kBg);
     cv.fill(0, 0, kW, 16, kBar);
     cv.text(1, 0, "1080 Snowboarding - Settings", kHi);
+#ifdef PORT_TOUCH
+    cv.text(kCols - 14, 0, "  [X] close", kText);
+#else
     cv.text(kCols - 14, 0, "F1/Esc: close", kText);
+#endif
     int col = 1;
     for (int p = 0; p < kNPages; p++) {
         int w = (int)std::strlen(kPages[p]) + 2;
@@ -647,7 +735,11 @@ void SettingsMenu::render() {
     if (cut < note.size()) {
         cv.text(1, kRows - 2, note.substr(note[cut] == ' ' ? cut + 1 : cut), kWarn, kCols - 2);
     } else {
+#ifdef PORT_TOUCH
+        cv.text(1, kRows - 2, "Tap a value's left / right half to change it; drag: scroll", kDim);
+#else
         cv.text(1, kRows - 2, "Up/Down: select  Left/Right: change  Tab: page  Enter: set", kDim);
+#endif
     }
     cv.text(1, kRows - 1, mStatus, kDim, kCols - 2);
 }

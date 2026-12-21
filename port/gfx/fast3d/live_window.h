@@ -36,6 +36,10 @@ struct LiveSDL {
     void toggleFullscreen(); /* F11 / Alt+Enter: borderless fullscreen desktop */
     /* a synthetic key (an X keysym name as on Linux: Return, x, Left, F11, ...) pushed as an SDL event */
     bool sendKey(const char* keysymName, bool down);
+#ifdef PORT_TOUCH
+    /* a synthetic finger event (tests, PORT_NATIVE_TOUCH_INJECT): kind 0 down, 1 motion, 2 up; x, y in window pixels */
+    bool sendTouch(int64_t finger, int kind, float x, float y);
+#endif
 };
 using LiveWin = LiveSDL;
 
@@ -48,6 +52,9 @@ struct LiveInput {
     LivePads pads;
     SettingsMenu* menu = nullptr; /* F1 (null: no menu) */
     bool perfToggle = false;      /* F3 pressed: the host toggles its perf log (plan 33) */
+#ifdef PORT_TOUCH
+    class TouchControls* touch = nullptr; /* the on-screen controls (touch_controls.h; Android) */
+#endif
 
     void key(const char* name, bool down);
     void releaseAll();

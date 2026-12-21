@@ -5,6 +5,9 @@
 #include "live_window.h"
 #include "live_audio.h"
 #include "settings_menu.h"
+#ifdef PORT_TOUCH
+#include "touch_controls.h"
+#endif
 
 #define SDL_MAIN_HANDLED 1
 #include <SDL2/SDL.h>
@@ -36,6 +39,9 @@ bool LiveSDL::open(uint32_t width, uint32_t height, const char* title, int vsync
 #ifdef __ANDROID__
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1"); /* Back: the settings menu, not "leave the app" */
+    /* SDL lists a phone's accelerometer as a joystick by default: it would count as a gamepad (hiding the touch
+     * controls) and its axes would steer as gamepad 0's stick */
+    SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
 #endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
         std::fprintf(stderr, "%s: SDL_Init failed: %s\n", tag, SDL_GetError());
@@ -161,6 +167,20 @@ bool LiveSDL::sendKey(const char* keysymName, bool down) {
     return SDL_PushEvent(&e) == 1;
 }
 
+#ifdef PORT_TOUCH
+bool LiveSDL::sendTouch(int64_t finger, int kind, float x, float y) {
+    SDL_Event e = {};
+    e.type = kind == 0 ? SDL_FINGERDOWN : kind == 1 ? SDL_FINGERMOTION : SDL_FINGERUP;
+    e.tfinger.touchId = 1;
+    e.tfinger.fingerId = finger;
+    e.tfinger.x = x / (float)std::max(1u, w);
+    e.tfinger.y = y / (float)std::max(1u, h);
+    e.tfinger.pressure = kind == 2 ? 0.0f : 1.0f;
+    e.tfinger.windowID = SDL_GetWindowID(W);
+    return SDL_PushEvent(&e) == 1;
+}
+#endif
+
 /* ---------------- input: the portable mapping (port/input_map.h), as live_window.cpp ---------------- */
 
 /* an SDL keycode -> its X keysym name (input_map.h): what the settings file and the menu bind */
@@ -240,6 +260,11 @@ void LiveInput::openJoystick(const char* path) {
 
 void LiveInput::pollJoystick() {
     pads.poll();
+#ifdef PORT_TOUCH
+    if (touch != nullptr) {
+        touch->poll();
+    }
+#endif
     if (menu != nullptr) {
         menu->tick();
     }
@@ -384,6 +409,11 @@ int live_pump(LiveSDL& w, LiveInput& in, uint32_t step) {
                     break;
                 }
 #endif
+#ifdef PORT_TOUCH
+                if (down && in.touch != nullptr) {
+                    in.touch->keyUsed();
+                }
+#endif
                 if (down && ev.key.repeat == 0 && k == SDLK_F3) {
                     in.perfToggle = true;
                 }
@@ -422,6 +452,20 @@ int live_pump(LiveSDL& w, LiveInput& in, uint32_t step) {
             case SDL_QUIT:
                 in.quit = true;
                 break;
+#ifdef PORT_TOUCH
+            case SDL_FINGERDOWN:
+            case SDL_FINGERMOTION:
+            case SDL_FINGERUP:
+                if (in.touch != nullptr) {
+                    in.touch->resize(w.w, w.h);
+                    in.touch->finger((int64_t)ev.tfinger.fingerId,
+                                     ev.type == SDL_FINGERDOWN   ? TouchControls::DOWN
+                                     : ev.type == SDL_FINGERUP   ? TouchControls::UP
+                                                                 : TouchControls::MOVE,
+                                     ev.tfinger.x * (float)w.w, ev.tfinger.y * (float)w.h);
+                }
+                break;
+#endif
 #ifdef __ANDROID__
             case SDL_APP_WILLENTERBACKGROUND: /* SDL then blocks in SDL_PollEvent until the app is back */
                 in.releaseAll();

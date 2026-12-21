@@ -21,6 +21,7 @@
  *                       (the rendering extras, plan 28), original = 0 (1: the Original N64 preset over them)
  *   [window]            scale = 3, vsync = 0, fullscreen = 0
  *   [audio]             latency_ms = 80, mute = 0, volume = 100
+ *   [touch]             controls = 0 (Android 1), opacity = 50, size = 100 (only hosts built with PORT_TOUCH)
  *   [debug]             perf = 0
  *   [input.p1] .. [input.p4]
  *                       enabled = 1 (p1) / 0, pads = 0 (gamepad indices, space-separated, or none),
@@ -100,6 +101,11 @@ typedef struct PortSettings {
     /* [input] */
     int pad_menu; /* 1: a gamepad's Back + Start opens / closes the settings menu and the gamepads drive it (plan 31;
                    * default 0, Android 1) */
+    /* [touch] (hosts built with PORT_TOUCH: Android, and the Linux check of its host; port/gfx/fast3d/touch_controls.h) */
+    int touch;         /* on-screen controls: 0 off (default), 1 auto = shown while no gamepad is in use (Android
+                        * default), 2 always (PORT_TOUCH) */
+    int touch_opacity; /* percent: 50 */
+    int touch_size;    /* percent of the default layout: 100 */
     /* [debug] */
     int perf; /* 1: the once-a-second perf log on stderr / 1080.log (PORT_PERF; F3 toggles it; plan 33) */
     /* [input.pN] */

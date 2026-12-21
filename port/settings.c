@@ -63,6 +63,11 @@ static const IntField kFields[] = {
     { "audio", "mute", F(mute), NULL, "PORT_NATIVE_MUTE", ENV_NOT0, "1: no sound" },
     { "audio", "volume", F(volume), NULL, NULL, ENV_NONE, "0..100 (100: the game's samples unchanged)" },
     { "input", "pad_menu", F(pad_menu), NULL, NULL, ENV_NONE, "1: Back + Start on a gamepad opens the settings menu" },
+#ifdef PORT_TOUCH
+    { "touch", "controls", F(touch), NULL, "PORT_TOUCH", ENV_INT, "on-screen controls: 0 off, 1 when no gamepad is used (Android default), 2 always" },
+    { "touch", "opacity", F(touch_opacity), NULL, NULL, ENV_NONE, "the controls' opacity, percent (10..100)" },
+    { "touch", "size", F(touch_size), NULL, NULL, ENV_NONE, "the controls' size, percent (50..150)" },
+#endif
     { "debug", "perf", F(perf), NULL, "PORT_PERF", ENV_NOT0, "1: a perf line every second on stderr / 1080.log (F3 toggles)" },
 };
 #undef F
@@ -142,7 +147,11 @@ void port_settings_defaults(PortSettings* s) {
     s->volume = 100;
     s->pad_menu = 0;
     s->perf = 0;
+    s->touch = 0;
+    s->touch_opacity = 50;
+    s->touch_size = 100;
 #ifdef __ANDROID__
+    s->touch = 1; /* on-screen controls while no gamepad is in use (a phone) */
     /* plan 31: a handheld (AAudio / OpenSL ES through SDL; Bluetooth audio adds its own delay) has no F1 key */
     s->latency_ms = 100;
     s->pad_menu = 1;

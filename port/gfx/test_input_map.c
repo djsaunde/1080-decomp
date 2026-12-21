@@ -412,9 +412,54 @@ static void test_mask_held(void) {
     port_input_set_gamepad(0, NULL);
 }
 
+/* plan 39: the touch controls' pad (port_input_set_touch) goes to controller 1 only: buttons OR'd in, the stick over
+ * the gamepad's while active, scaled like a gamepad axis without its deadzone; suspended with the rest */
+static void test_touch(void) {
+    PortSettings s;
+    PortN64Pad p[PORT_SETTINGS_PLAYERS];
+    PortGamepad g;
+    PortTouchPad t;
+    port_settings_defaults(&s);
+    s.player[1].enabled = 1;
+    port_input_release_keys();
+    memset(&g, 0, sizeof(g));
+    g.connected = 1;
+    g.axis[2] = g.axis[5] = -32767;
+    g.axis[0] = 20000; /* the gamepad's stick right */
+    g.buttons = 1u << 0; /* A */
+    port_input_set_gamepad(0, &g);
+    memset(&t, 0, sizeof(t));
+    t.button = B_Z;
+    port_input_set_touch(&t);
+    port_input_pads(&s, p);
+    CHECK(p[0].button == (B_A | B_Z) && p[0].stick_x == 20000 * 80 / 32767, "touch Z + pad A: %04x %d", p[0].button,
+          p[0].stick_x);
+    CHECK(p[1].button == 0, "touch reached controller 2: %04x", p[1].button);
+    t.stick_active = 1;
+    t.axis_x = -16384; /* half left */
+    t.axis_y = -32767; /* full up */
+    port_input_set_touch(&t);
+    port_input_pads(&s, p);
+    CHECK(p[0].stick_x == -40 && p[0].stick_y == 80, "touch stick: %d %d", p[0].stick_x, p[0].stick_y);
+    t.axis_x = 1000; /* inside the gamepad's deadzone: still counts */
+    t.axis_y = 0;
+    port_input_set_touch(&t);
+    port_input_pads(&s, p);
+    CHECK(p[0].stick_x == 1000 * 80 / 32767 && p[0].stick_y == 0, "touch stick small: %d %d", p[0].stick_x, p[0].stick_y);
+    port_input_suspend(1);
+    port_input_pads(&s, p);
+    CHECK(p[0].button == 0 && p[0].stick_x == 0, "touch while suspended: %04x %d", p[0].button, p[0].stick_x);
+    port_input_suspend(0);
+    port_input_set_touch(NULL);
+    port_input_pads(&s, p);
+    CHECK(p[0].button == B_A && p[0].stick_x == 20000 * 80 / 32767, "after touch: %04x %d", p[0].button, p[0].stick_x);
+    port_input_set_gamepad(0, NULL);
+}
+
 int main(int argc, char** argv) {
     test_defaults_equal_old();
     test_mask_held();
+    test_touch();
     test_rebind_and_players();
     test_file(argc > 1 ? argv[1] : ".");
     printf("test_input_map: %s (%d failures)\n", sFails ? "FAIL" : "ok", sFails);

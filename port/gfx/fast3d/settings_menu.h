@@ -37,6 +37,10 @@ class SettingsMenu {
     const uint8_t* image();
     /* for tests (PORT_NATIVE_INJECT / screenshots): the page to show */
     void setPage(int p);
+    /* touch (touch_controls.h): a tap at (x, y) of image() (the close label, a page tab, a row: select it; on its
+     * value's left / right half: change it down / up; an action: run it), and a drag by dir rows */
+    void tap(int x, int y);
+    void scroll(int dir);
 
     std::function<void(const char* field)> onApply;
 

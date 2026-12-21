@@ -2,7 +2,8 @@
 ====================================================================================
 
 No game data is included. You need your own 1080 Snowboarding (USA, 1.0) cartridge dump (.z64, .v64 or .n64).
-Made for handhelds with built-in gamepad controls (tested target: the AYN Thor); any Android gamepad works.
+Made for handhelds with built-in gamepad controls (tested target: the AYN Thor); any Android gamepad works. On a phone
+without one, on-screen touch controls appear (below).
 
 Install (once)
   Either:
@@ -31,6 +32,15 @@ Controls (the built-in gamepad; rebindable in the settings menu, page P1)
   In the menu: D-pad / stick move, A changes / activates, B or Start closes it, LB / RB change the page,
   X adds a second binding, Y clears one. If A and B are swapped, swap the face buttons in the device's controller
   settings (Xbox / Nintendo layout) or rebind A and B on page P1.
+
+Touch controls (phones)
+  While no gamepad is in use, a semi-transparent N64 pad is drawn over the picture: the analog stick on the left
+  (put the thumb anywhere on the left half; on the ring it works like a fixed stick), Z and L above it; A, B, the four
+  C buttons, R and START on the right. Several fingers work at once, and a finger can slide from one button to the
+  next. The gear (top left) opens the settings menu: tap a page, tap a value's left / right half to change it, drag to
+  scroll, tap [X] or outside the menu to close it. Using a gamepad hides the controls; touching the screen shows them
+  again. Window page: "Touch controls" (Off / When no gamepad is used / Always), "Touch opacity", "Touch size"
+  (saved in 1080.ini, [touch]).
 
 Where things are
   The save (1080.sram), the settings (1080.ini), the log (1080.log) and 1080-gfx.cache (the shaders and texture

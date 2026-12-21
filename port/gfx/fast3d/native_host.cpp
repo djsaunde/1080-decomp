@@ -20,6 +20,9 @@
  *   PORT_NATIVE_PAD_INJECT=STEP:PAD:INPUT:VALUE,...  virtual gamepads (tests, plan 27): from STEP, gamepad PAD
  *                             (0..3) is a virtual one with INPUT (a button name of port/input_map.h: a, start,
  *                             lb ... = VALUE 1 / 0; or an axis: lx ly lt rx ry rt hatx haty = VALUE -32767..32767)
+ *   PORT_NATIVE_TOUCH_INJECT=STEP:FINGER:d|m|u:WHERE,...  (PORT_TOUCH builds: Android's host) synthetic finger events:
+ *                             WHERE = X:Y (0..1 of the window) or @NAME[:DX:DY] (a touch control's centre, plus DX, DY of
+ *                             its radius: @a, @stick:1:0 = the stick pushed right; touch_controls.h)
  *   PORT_SETTINGS=FILE        the settings file (port/settings.h; default ./1080.ini); the variables above win
  *   PORT_NATIVE_MENU=0        no settings menu (F1)
  *   PORT_NATIVE_JS=PATH       the joystick (default /dev/input/js0, else the first evdev gamepad)
@@ -70,6 +73,9 @@
 #include "port_fast3d_n64.h"
 #include "settings_menu.h"
 #include "port_fast3d_native.h"
+#ifdef PORT_TOUCH
+#include "touch_controls.h"
+#endif
 extern "C" {
 #include "../port_fb_impl.h"
 #include "../port_native.h"
@@ -107,6 +113,18 @@ struct PadInject {
     int value;
     bool sent;
 };
+
+#ifdef PORT_TOUCH
+/* PORT_NATIVE_TOUCH_INJECT: a synthetic finger event at a step */
+struct TouchInject {
+    uint32_t step;
+    int64_t finger;
+    int kind;          /* 0 down, 1 move, 2 up */
+    std::string where; /* "@name", or empty: x, y */
+    float x, y;        /* 0..1 of the window, or the offset in the control's radii */
+    bool sent;
+};
+#endif
 
 /* PORT_PERF=1 / [debug] perf = 1 / F3 (plan 33): where the main loop's time goes, once a second on stderr (1080.log
  * on macOS, Windows and Android), and every loop iteration over 50 ms with its breakdown. The host sees the
@@ -151,6 +169,10 @@ struct Host {
     LiveInput in;
     LivePad lastPads[LIVE_PADS] = {};
     SettingsMenu menu;
+#ifdef PORT_TOUCH
+    TouchControls touch;
+    std::vector<TouchInject> touchInjects;
+#endif
     std::vector<PadInject> padInjects;
     std::string pngDir;
     std::vector<std::pair<uint32_t, uint32_t>> pngSteps;
@@ -659,6 +681,40 @@ extern "C" unsigned port_native_open(void) {
         h->in.menu = &h->menu;
         h->menu.onApply = [h](const char* field) { apply_setting(*h, field); };
     }
+#ifdef PORT_TOUCH
+    h->in.touch = &h->touch;
+    h->touch.menu = h->in.menu;
+    h->touch.resize(h->win.w, h->win.h);
+    if (env("PORT_NATIVE_TOUCH_INJECT")) {
+        std::string spec = env("PORT_NATIVE_TOUCH_INJECT");
+        for (size_t p = 0; p < spec.size();) {
+            size_t e = spec.find(',', p);
+            std::string item = spec.substr(p, e == std::string::npos ? std::string::npos : e - p);
+            std::vector<std::string> f;
+            for (size_t q = 0; q <= item.size();) {
+                size_t c = item.find(':', q);
+                f.push_back(item.substr(q, c == std::string::npos ? std::string::npos : c - q));
+                q = c == std::string::npos ? item.size() + 1 : c + 1;
+            }
+            if (f.size() >= 4 && !f[2].empty()) {
+                TouchInject t{ (uint32_t)std::strtoul(f[0].c_str(), nullptr, 10), std::atoll(f[1].c_str()),
+                               f[2][0] == 'd' ? 0 : f[2][0] == 'm' ? 1 : 2, "", 0.0f, 0.0f, false };
+                if (f[3][0] == '@') {
+                    t.where = f[3].substr(1);
+                    t.x = f.size() >= 6 ? std::strtof(f[4].c_str(), nullptr) : 0.0f;
+                    t.y = f.size() >= 6 ? std::strtof(f[5].c_str(), nullptr) : 0.0f;
+                } else if (f.size() >= 5) {
+                    t.x = std::strtof(f[3].c_str(), nullptr);
+                    t.y = std::strtof(f[4].c_str(), nullptr);
+                }
+                h->touchInjects.push_back(t);
+            } else {
+                std::fprintf(stderr, "native: PORT_NATIVE_TOUCH_INJECT: cannot read %s\n", item.c_str());
+            }
+            p = e == std::string::npos ? spec.size() : e + 1;
+        }
+    }
+#endif
     h->fbLog = env("PORT_NATIVE_FB_LOG") != nullptr;
     h->swapEveryStep = env("PORT_NATIVE_SWAP_EVERY_STEP") != nullptr && std::strcmp(env("PORT_NATIVE_SWAP_EVERY_STEP"), "0") != 0;
     h->pngInterp = env("PORT_NATIVE_PNG_INTERP") != nullptr && std::strcmp(env("PORT_NATIVE_PNG_INTERP"), "0") != 0;
@@ -779,6 +835,12 @@ void present(Host& h, uint32_t step, int sub, bool deferSwap = false) {
     if (h.menu.isOpen()) {
         menu_overlay_draw(h.menu.image(), SettingsMenu::kW, SettingsMenu::kH, h.win.w, h.win.h);
     }
+#ifdef PORT_TOUCH
+    if (h.in.touch != nullptr) {
+        h.touch.resize(h.win.w, h.win.h);
+        h.touch.draw();
+    }
+#endif
     if ((sub == 0 || h.pngInterp) && png_wanted(h, step)) {
         write_window_png(h, step, sub);
     }
@@ -885,6 +947,25 @@ extern "C" void port_native_frame(unsigned step) {
             j.sent = true;
         }
     }
+#ifdef PORT_TOUCH
+    for (TouchInject& j : h->touchInjects) {
+        if (!j.sent && step >= j.step) {
+            float x = j.x * (float)h->win.w, y = j.y * (float)h->win.h, cx = 0, cy = 0, r = 0;
+            if (!j.where.empty()) {
+                h->touch.resize(h->win.w, h->win.h);
+                if (!h->touch.where(j.where, &cx, &cy, &r)) {
+                    std::fprintf(stderr, "native: PORT_NATIVE_TOUCH_INJECT: no control %s\n", j.where.c_str());
+                }
+                x = cx + j.x * r;
+                y = cy + j.y * r;
+            }
+            h->win.sendTouch(j.finger, j.kind, x, y);
+            std::printf("native: touch %lld %s at %.0f, %.0f (step %u)\n", (long long)j.finger,
+                        j.kind == 0 ? "down" : j.kind == 1 ? "move" : "up", x, y, step);
+            j.sent = true;
+        }
+    }
+#endif
     for (PadInject& j : h->padInjects) {
         if (!j.sent && step >= j.step) {
             pad_inject(*h, j);
