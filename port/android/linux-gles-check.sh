@@ -12,13 +12,20 @@
 # Then a run with the gamepad menu chord
 # (input.pad_menu: virtual gamepad Back + Start at step 500, D-pad down, A, B) to check that the menu opens and the
 # game sees no START. Prints: state.log equality, the depth read-back answers, PNG differences.
+# -m N (MSAA on ES, plan 39): also runs MSAA 1 and MSAA N of the GLES host in six configurations (with / without the
+# extensions, asynchronous / synchronous read-backs (PORT_READBACK_SYNC=1: GetPixelDepth's single pixels), an internal
+# resolution other than the window's (a scaled copy of the resolved frame), widescreen at a phone's 20:9) and compares
+# each pair: state.log, the per-step read-back answers (PORT_NATIVE_FB_LOG), the frames (blurred / large differences,
+# black pixels: a persistent colour image that failed to load under MSAA leaves black holes).
+# -s: only the -m runs (the hosts are built, the standard runs skipped).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GAME="$(cd "$HERE/../.." && pwd)"
 REPO="$(cd "$GAME/../.." && pwd)"
-BW=""; OUT=""; FRAMES=2000; LUS="${LUS_TOOLS:-$REPO/tools/lus}"
-while getopts "w:o:f:l:" o; do
-    case $o in w) BW="$OPTARG" ;; o) OUT="$OPTARG" ;; f) FRAMES="$OPTARG" ;; l) LUS="$OPTARG" ;; *) exit 2 ;; esac
+BW=""; OUT=""; FRAMES=2000; LUS="${LUS_TOOLS:-$REPO/tools/lus}"; MSAA=""; ONLY=0
+while getopts "w:o:f:l:m:s" o; do
+    case $o in w) BW="$OPTARG" ;; o) OUT="$OPTARG" ;; f) FRAMES="$OPTARG" ;; l) LUS="$OPTARG" ;; m) MSAA="$OPTARG" ;;
+               s) ONLY=1 ;; *) exit 2 ;; esac
 done
 [[ -f "$BW/w2c/game.h" && -n "$OUT" ]] || { echo "usage: $0 -w <PORT_WASM build dir> -o <scratch dir>" >&2; exit 2; }
 ROM="${ROM:-$GAME/baserom.z64}"
@@ -53,6 +60,64 @@ run() { # name exe env...
         --frames "$FRAMES" --trace "$d/state.log" > "$d/out.log" 2>&1) || { echo "run $1 failed:"; tail -5 "$d/out.log"; }
 }
 G=(SDL_VIDEO_DRIVER=offscreen SDL_AUDIODRIVER=dummy)
+if [[ -n "$MSAA" ]]; then
+    # name: env of the configuration; each runs with PORT_MSAA=1 and PORT_MSAA=$MSAA
+    CONFIGS=("ext:" "noext:FAST_GLES_NO_EXT=1" "ext-sync:PORT_READBACK_SYNC=1"
+             "noext-sync:FAST_GLES_NO_EXT=1 PORT_READBACK_SYNC=1" "ext-res2:PORT_INTERNAL_RES=2"
+             "noext-sync-wide:FAST_GLES_NO_EXT=1 PORT_READBACK_SYNC=1 PORT_WIDESCREEN=1 PORT_NATIVE_SIZE=1200x540")
+    for c in "${CONFIGS[@]}"; do
+        read -r -a cenv <<< "${c#*:}"
+        for m in 1 "$MSAA"; do
+            run "msaa-${c%%:*}-$m" "$OUT/host-gles/tenshoe" "${G[@]}" PORT_NATIVE_FB_LOG=1 PORT_MSAA="$m" "${cenv[@]}"
+        done
+    done
+    python3 -I - "$OUT" "$STEPS" "$MSAA" "${CONFIGS[@]%%:*}" <<'PY'
+import re, struct, sys, zlib
+out, steps, n, names = sys.argv[1], sys.argv[2].split(','), sys.argv[3], sys.argv[4:]
+def png(path):
+    b = open(path, 'rb').read(); pos, idat = 8, b''
+    while pos < len(b):
+        ln, t = struct.unpack('>I4s', b[pos:pos + 8])
+        if t == b'IHDR': w, h, depth, ctype = struct.unpack('>IIBB', b[pos + 8:pos + 18])
+        elif t == b'IDAT': idat += b[pos + 8:pos + 8 + ln]
+        pos += 12 + ln
+    raw, bpp = zlib.decompress(idat), 4 if ctype == 6 else 3
+    st = w * bpp
+    rows = [raw[y * (st + 1) + 1:(y + 1) * (st + 1)] for y in range(h)]
+    return w, h, bpp, rows
+def small(w, h, bpp, rows, k=4):  # k x k box average (the edge anti-aliasing mostly averages out)
+    o = []
+    for y in range(0, h - k + 1, k):
+        rs = rows[y:y + k]
+        for x in range(0, w - k + 1, k):
+            for c in range(3):
+                o.append(sum(r[(x + i) * bpp + c] for r in rs for i in range(k)) / (k * k))
+    return o
+def answers(d):
+    return [l.split(':', 1)[1] for l in open(f'{out}/run-{d}/out.log') if re.match(r'native: step \d+', l)]
+worst = 0.0
+for c in names:
+    a, b = f'msaa-{c}-1', f'msaa-{c}-{n}'
+    ga = re.search(r'^native: graphics .*$', open(f'{out}/run-{b}/out.log').read(), re.M)
+    same = open(f'{out}/run-{a}/state.log', 'rb').read() == open(f'{out}/run-{b}/state.log', 'rb').read()
+    ra, rb = answers(a), answers(b)
+    print(f'{c}: MSAA {n} vs 1: state.log {"identical" if same else "DIFFERS"}; read-back answers per step '
+          f'{"identical" if ra == rb else "DIFFER"} ({len(rb)} steps with answers); {ga.group(0)[8:] if ga else "?"}')
+    for s in steps:
+        f = f'native_s{int(s):06d}.png'
+        w, h, bpp, A = png(f'{out}/run-{a}/png/{f}'); _, _, _, B = png(f'{out}/run-{b}/png/{f}')
+        big = sum(1 for y in range(h) for x in range(w)
+                  if max(abs(A[y][x * bpp + q] - B[y][x * bpp + q]) for q in range(3)) > 64)
+        sa, sb = small(w, h, bpp, A), small(w, h, bpp, B)
+        blur = sum(abs(p - q) for p, q in zip(sa, sb)) / len(sa)
+        blk = lambda R: sum(1 for y in range(h) for x in range(w) if R[y][x * bpp:x * bpp + 3] == b'\0\0\0')
+        worst = max(worst, blur)
+        print(f'  step {s}: blurred mean {blur:.3f}, {100.0 * big / (w * h):.3f} % pixels off by > 64; '
+              f'black pixels {blk(B)} (MSAA 1: {blk(A)})')
+print(f'MSAA check: worst blurred mean {worst:.3f}')
+PY
+fi
+[[ $ONLY == 1 ]] && exit 0
 run gles "$OUT/host-gles/tenshoe" "${G[@]}"
 run gles-noext "$OUT/host-gles/tenshoe" "${G[@]}" FAST_GLES_NO_EXT=1
 run desktop "$OUT/host-desktop/tenshoe" PORT_NATIVE_HIDDEN=1

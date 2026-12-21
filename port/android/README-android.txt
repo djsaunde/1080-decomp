@@ -47,8 +47,9 @@ Notes
     crackles, lower it for less delay.
   - Graphics: OpenGL ES 3.0 (libultraship's Fast3D). As on the PC, widescreen and 60 fps (interpolated frames between
     the game's 30 steps a second) are on by default; the menu's first Graphics row, "Original N64 look" (Select +
-    Start, then A), sets 4:3 / 30 fps in one press, and each setting stays changeable afterwards. MSAA is not
-    available on ES yet (the Anti-aliasing row's value has no effect there); the internal resolution works as on
+    Start, then A), sets 4:3 / 30 fps / no anti-aliasing in one press, and each setting stays changeable afterwards.
+    Anti-aliasing (4x MSAA by default) works as on the PC, up to what the GPU supports (the log's "OpenGL ES MSAA up
+    to" line); if the game runs slowly, set the Anti-aliasing row to Off first. The internal resolution works as on
     the PC.
   - The second screen of dual-screen devices is not used yet.
   - The game runs as WebAssembly translated to C (wasm2c), compiled natively for arm64, as the macOS build.

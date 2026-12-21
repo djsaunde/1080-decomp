@@ -1,0 +1,162 @@
+From 8e5e65fa682a9fb51584a39c5a04f0452b6d0ae9 Mon Sep 17 00:00:00 2001
+From: djsaunde <djsaunde@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:38:35 -0500
+Subject: [PATCH] fast: MSAA on OpenGL ES: resolve whole before a scaled colour
+ copy and a single-pixel depth read
+
+ES 3.0 resolves a multisampled framebuffer only into one of the same size and format with identical rectangles,
+and glReadPixels reads none, so the ES backend clamped MSAA to 1. On ES Fast3D always draws into its game
+framebuffer and Run resolves it into the same-size mGameFbMsaaResolved (legal), so the main path needs only the
+clamp lifted (to what GL_RGB8 and GL_DEPTH24_STENCIL8 both support; FAST_GLES_MSAA=0 keeps it off). The two
+read paths that were not legal on ES:
+- CopyFramebuffer from a multisampled source to other rectangles resolved into the window (fb 0, whose format may
+  differ from RGB8, and whose back buffer it overwrote) or into framebuffer 2: on ES it resolves into a private
+  RGB8 framebuffer of the source's size;
+- GetPixelDepth (ES: GL_NV_read_depth's glReadPixels, or single-pixel depth blits into a texture) read the
+  multisampled framebuffer directly (GL_INVALID_OPERATION: depth read as the far plane): it resolves the whole depth
+  into a private DEPTH24_STENCIL8 framebuffer first.
+The depth grid (a 1:1 depth blit) and the persistent colour images (a whole resolve, a draw into the multisampled
+target) were already legal. MSAA off and desktop GL: unchanged.
+---
+ include/fast/backends/gfx_opengl.h |  9 ++++
+ src/fast/backends/gfx_opengl.cpp   | 73 ++++++++++++++++++++++++++++--
+ 2 files changed, 78 insertions(+), 4 deletions(-)
+
+diff --git a/include/fast/backends/gfx_opengl.h b/include/fast/backends/gfx_opengl.h
+index 7179dd8..ff846e4 100644
+--- a/include/fast/backends/gfx_opengl.h
++++ b/include/fast/backends/gfx_opengl.h
+@@ -251,6 +251,15 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+         GLint locSrc = -1, locSrc0 = -1, locSrc1 = -1, locDst0 = -1, locDst1 = -1;
+         bool broken = false;
+     } mCopyDraw;
++    // OpenGL ES with MSAA: a multisampled framebuffer resolved whole into a single-sampled one of its size (ES resolves
++    // only identical rectangles and cannot read a multisampled one): the colour before a scaled copy, the depth before
++    // GetPixelDepth's single pixels. Returns the resolved copy's FramebufferOGL (fbo, size and row order of src).
++    struct MsaaResolve {
++        GLuint fbo = 0, color = 0, depth = 0;
++        uint32_t width = 0, height = 0;
++        bool hasColor = false, hasDepth = false;
++    } mMsaaResolveColor, mMsaaResolveDepth;
++    FramebufferOGL MsaaResolveInto(MsaaResolve& r, const FramebufferOGL& src, bool depth);
+ };
+ 
+ } // namespace Fast
+diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
+index 523f514..885f44c 100644
+--- a/src/fast/backends/gfx_opengl.cpp
++++ b/src/fast/backends/gfx_opengl.cpp
+@@ -1218,9 +1218,22 @@ void GfxRenderingAPIOGL::Init() {
+ 
+     glGetIntegerv(GL_MAX_SAMPLES, &mMaxMsaaLevel);
+ #ifdef USE_OPENGLES
+-    // ES 3.0 resolves a multisampled framebuffer only into one of the same size and format (no scaled resolve, which
+-    // ResolveMSAAColorBuffer / CopyFramebuffer use): no MSAA
+-    mMaxMsaaLevel = 1;
++    // ES 3.0 resolves a multisampled framebuffer only into one of the same size and format, with identical rectangles,
++    // and reads none (glReadPixels): Fast3D draws into its game framebuffer there (patch 21) and resolves it into
++    // the same-size mGameFbMsaaResolved; a scaled copy (CopyFramebuffer) and GetPixelDepth's single pixels resolve the
++    // whole framebuffer first (MsaaResolveInto). The level: what both of the game framebuffer's formats support.
++    // FAST_GLES_MSAA=0: none (an A/B on a device)
++    {
++        GLint rgb = 0, ds = 0;
++        glGetInternalformativ(GL_RENDERBUFFER, GL_RGB8, GL_SAMPLES, 1, &rgb);
++        glGetInternalformativ(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, GL_SAMPLES, 1, &ds);
++        mMaxMsaaLevel = std::max(1, std::min(mMaxMsaaLevel, std::min(rgb, ds)));
++        const char* msaaEnv = getenv("FAST_GLES_MSAA");
++        if (msaaEnv != nullptr && strcmp(msaaEnv, "0") == 0) {
++            mMaxMsaaLevel = 1;
++        }
++        fprintf(stderr, "fast: OpenGL ES MSAA up to %dx\n", (int)mMaxMsaaLevel);
++    }
+ #endif
+ 
+     sOGLResourceManager = mResourceManager;
+@@ -1450,6 +1463,12 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+     if (src.msaa_level > 1 &&
+         (src.height != dst.height || src.width != dst.width || srcX0 != dstX0 || srcY0 != dstY0 || srcX1 != dstX1 ||
+          srcY1 != dstY1)) {
++#ifdef USE_OPENGLES
++        // ES: not into the window (its format may differ from RGB8, and the resolve would draw over its back buffer)
++        // nor into framebuffer 2 (mGameFbMsaaResolved, the frame Run presents): a private one of the source's size
++        src = MsaaResolveInto(mMsaaResolveColor, src, false);
++        fb_src_id = -1;
++#else
+         // Start with the main buffer (0) as the msaa resolved buffer
+         int fb_resolve_id = 0;
+         FramebufferOGL fb_resolve = mFrameBuffers[fb_resolve_id];
+@@ -1468,6 +1487,7 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+         // Switch source buffer to the resolved sample
+         fb_src_id = fb_resolve_id;
+         src = fb_resolve;
++#endif
+     }
+ 
+     glBindFramebuffer(GL_READ_FRAMEBUFFER, src.fbo);
+@@ -1492,6 +1512,46 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
+     }
+ }
+ 
++FramebufferOGL GfxRenderingAPIOGL::MsaaResolveInto(MsaaResolve& r, const FramebufferOGL& src, bool depth) {
++    if (r.fbo == 0) {
++        glGenFramebuffers(1, &r.fbo);
++    }
++    if (r.width != src.width || r.height != src.height || r.hasColor == depth || r.hasDepth != depth) {
++        GLuint& rb = depth ? r.depth : r.color;
++        if (rb == 0) {
++            glGenRenderbuffers(1, &rb);
++        }
++        glBindRenderbuffer(GL_RENDERBUFFER, rb);
++        glRenderbufferStorage(GL_RENDERBUFFER, depth ? GL_DEPTH24_STENCIL8 : GL_RGB8, (GLsizei)src.width,
++                              (GLsizei)src.height);
++        glBindRenderbuffer(GL_RENDERBUFFER, 0);
++        glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
++        glFramebufferRenderbuffer(GL_FRAMEBUFFER, depth ? GL_DEPTH_STENCIL_ATTACHMENT : GL_COLOR_ATTACHMENT0,
++                                  GL_RENDERBUFFER, rb);
++        r.width = src.width;
++        r.height = src.height;
++        r.hasColor = !depth;
++        r.hasDepth = depth;
++    }
++    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST); // a blit is scissored
++    glDisable(GL_SCISSOR_TEST);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, src.fbo);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, r.fbo);
++    glBlitFramebuffer(0, 0, (GLint)src.width, (GLint)src.height, 0, 0, (GLint)src.width, (GLint)src.height,
++                      depth ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    if (scissor) {
++        glEnable(GL_SCISSOR_TEST);
++    }
++    FramebufferOGL out = src;
++    out.fbo = r.fbo;
++    out.msaa_level = 1;
++    out.has_depth_buffer = depth;
++    out.clrbuf = 0;
++    out.clrbufMsaa = 0;
++    out.rbo = depth ? r.depth : 0;
++    return out;
++}
++
+ static GLuint GridCompile(GLenum type, const char* src);
+ 
+ bool GfxRenderingAPIOGL::CopyDrawInit() {
+@@ -2040,10 +2100,15 @@ std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
+ GfxRenderingAPIOGL::GetPixelDepth(int fb_id, const std::set<std::pair<float, float>>& coordinates) {
+     std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res;
+ 
+-    FramebufferOGL& fb = mFrameBuffers[fb_id];
++    FramebufferOGL fb = mFrameBuffers[fb_id];
+ 
+ #ifdef USE_OPENGLES
+     {
++        // a multisampled framebuffer: neither glReadPixels (NV_read_depth) nor a single-pixel blit reads it on ES (a
++        // resolve takes identical rectangles): its depth resolved whole first, and read from there
++        if (fb.msaa_level > 1 && !coordinates.empty()) {
++            fb = MsaaResolveInto(mMsaaResolveDepth, fb, true);
++        }
+         GlesDepthRead& d = sGlesDepth;
+         const size_t n = coordinates.size();
+         std::vector<uint32_t> d24(n, 0xFFFFFFu); // the far plane unless read
+-- 
+2.34.1
+
