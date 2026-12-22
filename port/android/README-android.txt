@@ -35,8 +35,8 @@ Controls (the built-in gamepad; rebindable in the settings menu, page P1)
 
 Touch controls (phones)
   While no gamepad is in use, a semi-transparent N64 pad is drawn over the picture: the analog stick on the left
-  (put the thumb anywhere on the left half; on the ring it works like a fixed stick), Z and L above it; A, B, the four
-  C buttons, R and START on the right. Several fingers work at once, and a finger can slide from one button to the
+  (put the thumb anywhere on the left half; on the ring it works like a fixed stick), Z (crouch) just under it and L above
+  it; A, B, the four C buttons, R and START on the right. Several fingers work at once, and a finger can slide from one button to the
   next. The gear (top left) opens the settings menu: tap a page, tap a value's left / right half to change it, drag to
   scroll, tap [X] or outside the menu to close it. Using a gamepad hides the controls; touching the screen shows them
   again. Window page: "Touch controls" (Off / When no gamepad is used / Always), "Touch opacity", "Touch size"

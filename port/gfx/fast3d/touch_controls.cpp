@@ -39,8 +39,9 @@ struct Place {
     int arrow;
 };
 const Place kPlaces[] = {
-    { "stick", "", 0, 0, 24, 30, 16, 200, 200, 210, -1 },
-    { "z", "Z", B_Z, 0, 13, 60, 7, 170, 170, 180, -1 },
+    { "stick", "", 0, 0, 24, 36, 16, 200, 200, 210, -1 },
+    /* Z (crouch) under the stick: the left thumb rocks down onto it without leaving the stick's side */
+    { "z", "Z", B_Z, 0, 24, 9, 7, 170, 170, 180, -1 },
     { "l", "L", B_L, 0, 13, 80, 6, 170, 170, 180, -1 },
     { "gear", "", 0, 0, 30, 90, 4.5f, 200, 200, 210, -1 },
     { "a", "A", B_A, 1, 15, 20, 9, 60, 110, 230, -1 },
